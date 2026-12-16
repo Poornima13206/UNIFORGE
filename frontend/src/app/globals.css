@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-bg: #F8FAFC;
+  --color-card: #FFFFFF;
+  --color-border: #E2E8F0;
+  --color-text: #0F172A;
+  --color-text-muted: #64748B;
+
+  --color-primary: #4F46E5;
+  --color-primary-hover: #4338CA;
+  --color-primary-tint: #EEF2FF;
+  --color-accent-teal: #14B8A6;
+
+  --color-easy: #14B8A6;
+  --color-medium: #F59E0B;
+  --color-hard: #F43F5E;
+  --color-streak: #F97316;
+  --color-coin: #F97316;
+  --color-approved: #22C55E;
+  --color-rejected: #F43F5E;
+}
+
+/* Phase 4 Dark Mode: second CSS variable set without redesign */
+[data-theme='dark'] {
+  --color-bg: #0B1120;
+  --color-card: #111827;
+  --color-border: #1E293B;
+  --color-text: #F8FAFC;
+  --color-text-muted: #94A3B8;
+
+  --color-primary: #6366F1;
+  --color-primary-hover: #818CF8;
+  --color-primary-tint: #1E1B4B;
+  --color-accent-teal: #14B8A6;
+
+  --color-easy: #14B8A6;
+  --color-medium: #F59E0B;
+  --color-hard: #F43F5E;
+  --color-streak: #F97316;
+  --color-coin: #F97316;
+  --color-approved: #22C55E;
+  --color-rejected: #F43F5E;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-inter), system-ui, sans-serif;
+}

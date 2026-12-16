@@ -1,0 +1,471 @@
+import {
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service';
+import { AuthUser } from '../auth/auth.types';
+import { RateLimiterService } from '../common/services/rate-limiter.service';
+import { PLATFORM_CONFIG } from '../config/platform.config';
+import { DatabaseService } from '../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { StorageService } from '../storage/storage.service';
+import { toIstDateString } from '../streaks/streak.calculator';
+import { CreateCertificateDto, ReviewCertificateDto } from './dto/certificates.dto';
+
+export function deriveAcademicYear(issueDate: string): string {
+  const [yStr, mStr] = issueDate.slice(0, 10).split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const startYear = month >= 6 ? year : year - 1;
+  const endShort = String((startYear + 1) % 100).padStart(2, '0');
+  return `${startYear}-${endShort}`;
+}
+
+export interface CertificateListRow {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentUsn: string;
+  proctorId: string | null;
+  reviewerId: string;
+  reviewerName: string;
+  title: string;
+  submissionType: 'certificate' | 'leetcode_screenshot';
+  category: string;
+  level: string;
+  result: string;
+  issueDate: string;
+  academicYear: string;
+  fileMime: string;
+  fileSize: number;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  reviewerComment: string | null;
+  reviewTime: string | null;
+  uploadedAt: string;
+}
+
+@Injectable()
+export class CertificatesService {
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
+    private readonly auditService: AuditService,
+    private readonly rateLimiter: RateLimiterService,
+  ) {}
+
+  async listFacultyReviewers(studentId: string) {
+    const stuRes = await this.db.query<{ proctor_id: string | null }>(
+      `SELECT proctor_id FROM students WHERE user_id = $1`,
+      [studentId],
+    );
+    const defaultProctorId = stuRes.rows[0]?.proctor_id ?? null;
+
+    const facRes = await this.db.query<{
+      user_id: string;
+      full_name: string;
+      designation: string;
+      department_code: string;
+    }>(
+      `SELECT f.user_id, f.full_name, f.designation, d.code AS department_code
+       FROM faculty f
+       JOIN users u ON u.id = f.user_id
+       JOIN departments d ON d.id = f.department_id
+       WHERE u.status = 'active'
+       ORDER BY f.full_name ASC`,
+    );
+
+    return {
+      defaultProctorId,
+      faculty: facRes.rows.map((r) => ({
+        userId: r.user_id,
+        fullName: r.full_name,
+        designation: r.designation,
+        departmentCode: r.department_code,
+      })),
+    };
+  }
+
+  async uploadCertificate(
+    studentId: string,
+    dto: CreateCertificateDto,
+    file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ) {
+    const limit = await this.rateLimiter.consume(
+      `cert_upload:${studentId}`,
+      PLATFORM_CONFIG.rateLimits.certificateUploadMaxPerWindow,
+      PLATFORM_CONFIG.rateLimits.certificateUploadWindowSeconds,
+    );
+    if (!limit.allowed) {
+      throw new HttpException(
+        `Upload rate limit exceeded. Try again in ${limit.retryAfterSeconds} seconds.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const stuRes = await this.db.query<{ full_name: string; proctor_id: string | null }>(
+      `SELECT full_name, proctor_id FROM students WHERE user_id = $1`,
+      [studentId],
+    );
+    const student = stuRes.rows[0];
+    if (!student) {
+      throw new NotFoundException('Student not found');
+    }
+
+    const reviewerId = dto.reviewerId ?? student.proctor_id;
+    if (!reviewerId) {
+      throw new UnprocessableEntityException('Please select a faculty reviewer');
+    }
+
+    const facCheck = await this.db.query<{ user_id: string }>(
+      `SELECT f.user_id FROM faculty f JOIN users u ON u.id = f.user_id WHERE f.user_id = $1 AND u.status = 'active'`,
+      [reviewerId],
+    );
+    if (facCheck.rows.length === 0) {
+      throw new UnprocessableEntityException('Chosen reviewer must be an active faculty member');
+    }
+
+    const stored = await this.storage.savePrivateFile(studentId, file);
+    const academicYear = deriveAcademicYear(dto.issueDate);
+    const submissionType = dto.submissionType ?? 'certificate';
+
+    const insertRes = await this.db.query<{ id: string }>(
+      `INSERT INTO certificates (
+         student_id, reviewer_id, title, submission_type, category, level, result,
+         issue_date, academic_year, file_key, file_mime, file_size, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, 'pending')
+       RETURNING id`,
+      [
+        studentId,
+        reviewerId,
+        dto.title.trim(),
+        submissionType,
+        dto.category,
+        dto.level,
+        dto.result,
+        dto.issueDate.slice(0, 10),
+        academicYear,
+        stored.fileKey,
+        stored.mimeType,
+        stored.sizeBytes,
+      ],
+    );
+
+    const certId = insertRes.rows[0].id;
+
+    await this.notifications.create({
+      recipientId: reviewerId,
+      type: 'certificate_submitted',
+      title: 'New certificate pending review',
+      body: `${student.full_name} submitted "${dto.title.trim()}" for your approval.`,
+      referenceId: certId,
+    });
+
+    return { id: certId, status: 'pending', academicYear };
+  }
+
+  async listOwnCertificates(studentId: string, status?: string): Promise<CertificateListRow[]> {
+    const params: unknown[] = [studentId];
+    let filter = '';
+    if (status) {
+      params.push(status);
+      filter = `AND c.status = $2`;
+    }
+
+    return this.queryCertificates(`WHERE c.student_id = $1 ${filter}`, params);
+  }
+
+  async listPendingQueue(actor: AuthUser): Promise<CertificateListRow[]> {
+    if (actor.role === 'admin') {
+      return this.queryCertificates(`WHERE c.status = 'pending'`, []);
+    }
+    return this.queryCertificates(`WHERE c.reviewer_id = $1 AND c.status = 'pending'`, [
+      actor.userId,
+    ]);
+  }
+
+  async listProcteesCertificates(facultyId: string): Promise<CertificateListRow[]> {
+    return this.queryCertificates(`WHERE s.proctor_id = $1 AND c.status <> 'withdrawn'`, [
+      facultyId,
+    ]);
+  }
+
+  async getCertificateDetails(certId: string, actor: AuthUser): Promise<CertificateListRow> {
+    const rows = await this.queryCertificates(`WHERE c.id = $1`, [certId]);
+    const cert = rows[0];
+    if (!cert) {
+      throw new NotFoundException('Certificate not found');
+    }
+
+    const canView =
+      actor.role === 'admin' ||
+      cert.studentId === actor.userId ||
+      cert.reviewerId === actor.userId ||
+      cert.proctorId === actor.userId;
+
+    if (!canView) {
+      throw new ForbiddenException('You do not have permission to view this certificate');
+    }
+
+    return cert;
+  }
+
+  async withdrawCertificate(certId: string, studentId: string): Promise<void> {
+    const res = await this.db.query<{ student_id: string; status: string }>(
+      `SELECT student_id, status FROM certificates WHERE id = $1`,
+      [certId],
+    );
+    const cert = res.rows[0];
+    if (!cert) {
+      throw new NotFoundException('Certificate not found');
+    }
+    if (cert.student_id !== studentId) {
+      throw new ForbiddenException('You can only withdraw your own certificates');
+    }
+    if (cert.status !== 'pending') {
+      throw new UnprocessableEntityException('Only pending certificates can be withdrawn');
+    }
+
+    await this.db.query(
+      `UPDATE certificates SET status = 'withdrawn', updated_at = NOW() WHERE id = $1`,
+      [certId],
+    );
+  }
+
+  async reviewCertificate(
+    certId: string,
+    actor: AuthUser,
+    dto: ReviewCertificateDto,
+  ): Promise<void> {
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      reviewer_id: string;
+      title: string;
+      submission_type: 'certificate' | 'leetcode_screenshot';
+      status: string;
+    }>(
+      `SELECT id, student_id, reviewer_id, title, submission_type, status
+       FROM certificates
+       WHERE id = $1`,
+      [certId],
+    );
+
+    const cert = res.rows[0];
+    if (!cert) {
+      throw new NotFoundException('Certificate not found');
+    }
+
+    const isChosenReviewer = cert.reviewer_id === actor.userId;
+    const isAdmin = actor.role === 'admin';
+    if (!isChosenReviewer && !isAdmin) {
+      throw new ForbiddenException(
+        'Only the chosen faculty reviewer or an admin can approve or reject this certificate',
+      );
+    }
+
+    if (cert.status === 'withdrawn') {
+      throw new UnprocessableEntityException('Withdrawn certificates cannot be reviewed');
+    }
+
+    if (!isAdmin && cert.status !== 'pending') {
+      throw new UnprocessableEntityException('Only pending certificates can be reviewed');
+    }
+
+    const comment = dto.comment?.trim() ?? '';
+    if (dto.decision === 'rejected' && comment.length === 0) {
+      throw new UnprocessableEntityException('A reviewer comment is required when rejecting');
+    }
+
+    if (cert.submission_type === 'leetcode_screenshot' && dto.decision === 'approved') {
+      if (
+        dto.manualEasy === undefined ||
+        dto.manualMedium === undefined ||
+        dto.manualHard === undefined
+      ) {
+        throw new UnprocessableEntityException(
+          'manualEasy, manualMedium, and manualHard counts are required to approve a manual LeetCode screenshot',
+        );
+      }
+    }
+
+    await this.db.withTransaction(async (client) => {
+      await client.query(
+        `UPDATE certificates
+         SET status = $1,
+             reviewer_comment = $2,
+             reviewed_by = $3,
+             review_time = NOW(),
+             updated_at = NOW()
+         WHERE id = $4`,
+        [dto.decision, comment || null, actor.userId, certId],
+      );
+
+      if (cert.submission_type === 'leetcode_screenshot' && dto.decision === 'approved') {
+        const todayIst = toIstDateString(new Date());
+        await client.query(
+          `INSERT INTO leetcode_snapshots (student_id, snapshot_date, easy_count, medium_count, hard_count, source)
+           VALUES ($1, $2::date, $3, $4, $5, 'manual')
+           ON CONFLICT (student_id, snapshot_date)
+           DO UPDATE SET easy_count = EXCLUDED.easy_count,
+                         medium_count = EXCLUDED.medium_count,
+                         hard_count = EXCLUDED.hard_count,
+                         source = 'manual'`,
+          [cert.student_id, todayIst, dto.manualEasy, dto.manualMedium, dto.manualHard],
+        );
+      }
+    });
+
+    const isOverride = isAdmin && (cert.status !== 'pending' || !isChosenReviewer);
+    await this.auditService.log({
+      actorId: actor.userId,
+      action: isOverride ? 'admin_override_certificate' : `certificate_${dto.decision}`,
+      entity: 'certificates',
+      entityId: certId,
+      metadata: {
+        previousStatus: cert.status,
+        newStatus: dto.decision,
+        submissionType: cert.submission_type,
+      },
+    });
+
+    await this.notifications.create({
+      recipientId: cert.student_id,
+      type: 'certificate_decision',
+      title: `Certificate ${dto.decision}`,
+      body: comment
+        ? `"${cert.title}" was ${dto.decision}: ${comment}`
+        : `"${cert.title}" was ${dto.decision}.`,
+      referenceId: certId,
+    });
+  }
+
+  async getSignedDownloadUrl(
+    certId: string,
+    actor: AuthUser,
+  ): Promise<{ url: string; expiresInSeconds: number }> {
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      reviewer_id: string;
+      proctor_id: string | null;
+      file_key: string;
+    }>(
+      `SELECT c.id, c.student_id, c.reviewer_id, s.proctor_id, c.file_key
+       FROM certificates c
+       JOIN students s ON s.user_id = c.student_id
+       WHERE c.id = $1`,
+      [certId],
+    );
+    const cert = res.rows[0];
+    if (!cert) {
+      throw new NotFoundException('Certificate not found');
+    }
+
+    const allowed =
+      actor.role === 'admin' ||
+      cert.student_id === actor.userId ||
+      cert.reviewer_id === actor.userId ||
+      cert.proctor_id === actor.userId;
+
+    if (!allowed) {
+      throw new ForbiddenException('You do not have access to this certificate file');
+    }
+
+    const token = this.storage.createSignedToken(cert.id, cert.file_key);
+    return {
+      url: `/api/v1/certificates/${cert.id}/file?token=${encodeURIComponent(token)}`,
+      expiresInSeconds: PLATFORM_CONFIG.storage.signedUrlTtlSeconds,
+    };
+  }
+
+  async getFileBySignedToken(
+    certId: string,
+    token: string,
+  ): Promise<{ buffer: Buffer; mime: string }> {
+    const verified = this.storage.verifySignedToken(token, certId);
+    if (!verified) {
+      throw new ForbiddenException('Signed file link is invalid or expired');
+    }
+
+    const res = await this.db.query<{ file_key: string; file_mime: string }>(
+      `SELECT file_key, file_mime FROM certificates WHERE id = $1`,
+      [certId],
+    );
+    const row = res.rows[0];
+    if (!row || row.file_key !== verified.fileKey) {
+      throw new NotFoundException('Certificate file not found');
+    }
+
+    const buffer = await this.storage.readPrivateFile(row.file_key);
+    return { buffer, mime: row.file_mime };
+  }
+
+  private async queryCertificates(
+    whereClause: string,
+    params: unknown[],
+  ): Promise<CertificateListRow[]> {
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      student_name: string;
+      student_usn: string;
+      proctor_id: string | null;
+      reviewer_id: string;
+      reviewer_name: string;
+      title: string;
+      submission_type: 'certificate' | 'leetcode_screenshot';
+      category: string;
+      level: string;
+      result: string;
+      issue_date: string;
+      academic_year: string;
+      file_mime: string;
+      file_size: number;
+      status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+      reviewer_comment: string | null;
+      review_time: string | null;
+      uploaded_at: string;
+    }>(
+      `SELECT c.id, c.student_id, s.full_name AS student_name, s.usn AS student_usn, s.proctor_id,
+              c.reviewer_id, rf.full_name AS reviewer_name, c.title, c.submission_type,
+              c.category, c.level, c.result, TO_CHAR(c.issue_date, 'YYYY-MM-DD') AS issue_date,
+              c.academic_year, c.file_mime, c.file_size, c.status, c.reviewer_comment,
+              c.review_time, c.uploaded_at
+       FROM certificates c
+       JOIN students s ON s.user_id = c.student_id
+       JOIN faculty rf ON rf.user_id = c.reviewer_id
+       ${whereClause}
+       ORDER BY c.uploaded_at DESC`,
+      params,
+    );
+
+    return res.rows.map((r) => ({
+      id: r.id,
+      studentId: r.student_id,
+      studentName: r.student_name,
+      studentUsn: r.student_usn,
+      proctorId: r.proctor_id,
+      reviewerId: r.reviewer_id,
+      reviewerName: r.reviewer_name,
+      title: r.title,
+      submissionType: r.submission_type,
+      category: r.category,
+      level: r.level,
+      result: r.result,
+      issueDate: r.issue_date,
+      academicYear: r.academic_year,
+      fileMime: r.file_mime,
+      fileSize: r.file_size,
+      status: r.status,
+      reviewerComment: r.reviewer_comment,
+      reviewTime: r.review_time,
+      uploadedAt: r.uploaded_at,
+    }));
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "college-competition-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "College Competition Platform monorepo root scripts",
+  "engines": {
+    "node": ">=20.0.0 <21.0.0"
+  },
+  "scripts": {
+    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "infra:up": "docker-compose up -d",
+    "infra:down": "docker-compose down",
+    "migrate:up": "npm --prefix backend run migrate:up",
+    "migrate:down": "npm --prefix backend run migrate:down",
+    "dev:backend": "npm --prefix backend run start:dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev": "npm run infra:up && npm run migrate:up && concurrently -n BACKEND,FRONTEND -c cyan,magenta \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "test": "npm --prefix backend test && npm --prefix backend run test:e2e && npm --prefix frontend test"
+  },
+  "devDependencies": {
+    "concurrently": "9.1.2"
+  }
+}

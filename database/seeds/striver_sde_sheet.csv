@@ -1,0 +1,27 @@
+topic,order,problem_title,link,difficulty,source_platform
+Arrays,1,Set Matrix Zeroes,https://leetcode.com/problems/set-matrix-zeroes/,medium,leetcode
+Arrays,2,Pascal's Triangle,https://leetcode.com/problems/pascals-triangle/,easy,leetcode
+Arrays,3,Next Permutation,https://leetcode.com/problems/next-permutation/,medium,leetcode
+Arrays,4,Kadane's Algorithm (Maximum Subarray),https://leetcode.com/problems/maximum-subarray/,medium,leetcode
+Arrays,5,Sort Colors (0s 1s 2s),https://leetcode.com/problems/sort-colors/,medium,leetcode
+Arrays,6,Best Time to Buy and Sell Stock,https://leetcode.com/problems/best-time-to-buy-and-sell-stock/,easy,leetcode
+Arrays Part-II,7,Rotate Image,https://leetcode.com/problems/rotate-image/,medium,leetcode
+Arrays Part-II,8,Merge Intervals,https://leetcode.com/problems/merge-intervals/,medium,leetcode
+Arrays Part-II,9,Merge Sorted Array,https://leetcode.com/problems/merge-sorted-array/,easy,leetcode
+Arrays Part-II,10,Find the Duplicate Number,https://leetcode.com/problems/find-the-duplicate-number/,medium,leetcode
+Hashing,11,Two Sum,https://leetcode.com/problems/two-sum/,easy,leetcode
+Hashing,12,Longest Consecutive Sequence,https://leetcode.com/problems/longest-consecutive-sequence/,medium,leetcode
+Hashing,13,Largest Subarray with 0 Sum,https://www.geeksforgeeks.org/problems/largest-subarray-with-0-sum/1,medium,gfg
+Linked List,14,Reverse Linked List,https://leetcode.com/problems/reverse-linked-list/,easy,leetcode
+Linked List,15,Middle of the Linked List,https://leetcode.com/problems/middle-of-the-linked-list/,easy,leetcode
+Linked List,16,Merge Two Sorted Lists,https://leetcode.com/problems/merge-two-sorted-lists/,easy,leetcode
+Greedy,17,N meetings in one room,https://www.geeksforgeeks.org/problems/n-meetings-in-one-room-1587115620/1,medium,gfg
+Greedy,18,Minimum Platforms,https://www.naukri.com/code360/problems/minimum-number-of-platforms_799400,medium,coding_ninjas
+Binary Search,19,Single Element in a Sorted Array,https://leetcode.com/problems/single-element-in-a-sorted-array/,medium,leetcode
+Binary Search,20,Median of Two Sorted Arrays,https://leetcode.com/problems/median-of-two-sorted-arrays/,hard,leetcode
+Stack and Queue,21,Valid Parentheses,https://leetcode.com/problems/valid-parentheses/,easy,leetcode
+Trees,22,Binary Tree Inorder Traversal,https://leetcode.com/problems/binary-tree-inorder-traversal/,easy,leetcode
+Graphs,23,Number of Islands,https://leetcode.com/problems/number-of-islands/,medium,leetcode
+Dynamic Programming,24,Climbing Stairs,https://leetcode.com/problems/climbing-stairs/,easy,leetcode
+Dynamic Programming,25,Edit Distance,https://leetcode.com/problems/edit-distance/,hard,leetcode
+Full-Stack Project,26,Link a GitHub Portfolio Project Repository,https://github.com,project,github

@@ -1,0 +1,95 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { DatabaseService } from '../database/database.service';
+
+export type NotificationType =
+  | 'certificate_submitted'
+  | 'certificate_decision'
+  | 'announcement'
+  | 'proctor_alert'
+  | 'proctee_message';
+
+export interface NotificationRow {
+  id: string;
+  recipient_id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  reference_id: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+@Injectable()
+export class NotificationsService {
+  constructor(private readonly db: DatabaseService) {}
+
+  async create(input: {
+    recipientId: string;
+    type: NotificationType;
+    title: string;
+    body: string;
+    referenceId?: string | null;
+    inactivityPeriodKey?: string | null;
+  }): Promise<boolean> {
+    const res = await this.db.query<{ id: string }>(
+      `INSERT INTO notifications (recipient_id, type, title, body, reference_id, inactivity_period_key)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (recipient_id, reference_id, inactivity_period_key)
+       WHERE inactivity_period_key IS NOT NULL
+       DO NOTHING
+       RETURNING id`,
+      [
+        input.recipientId,
+        input.type,
+        input.title,
+        input.body,
+        input.referenceId ?? null,
+        input.inactivityPeriodKey ?? null,
+      ],
+    );
+    return res.rows.length > 0;
+  }
+
+  async createMany(
+    recipientIds: string[],
+    input: {
+      type: NotificationType;
+      title: string;
+      body: string;
+      referenceId?: string | null;
+    },
+  ): Promise<void> {
+    for (const recipientId of recipientIds) {
+      await this.create({ ...input, recipientId });
+    }
+  }
+
+  async listForUser(userId: string, unreadOnly = false): Promise<NotificationRow[]> {
+    const filter = unreadOnly ? 'AND is_read = FALSE' : '';
+    const res = await this.db.query<NotificationRow>(
+      `SELECT id, recipient_id, type, title, body, reference_id, is_read, created_at
+       FROM notifications
+       WHERE recipient_id = $1 ${filter}
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [userId],
+    );
+    return res.rows;
+  }
+
+  async markRead(userId: string, notificationId: string): Promise<void> {
+    const res = await this.db.query(
+      `UPDATE notifications SET is_read = TRUE WHERE id = $1 AND recipient_id = $2 RETURNING id`,
+      [notificationId, userId],
+    );
+    if (res.rows.length === 0) {
+      throw new NotFoundException('Notification not found');
+    }
+  }
+
+  async markAllRead(userId: string): Promise<void> {
+    await this.db.query(`UPDATE notifications SET is_read = TRUE WHERE recipient_id = $1`, [
+      userId,
+    ]);
+  }
+}
