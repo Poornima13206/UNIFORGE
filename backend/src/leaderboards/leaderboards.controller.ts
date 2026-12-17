@@ -4,7 +4,12 @@ import { AuthUser } from '../auth/auth.types';
 import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { LeaderboardPeriod, LeaderboardScope, LeaderboardsService } from './leaderboards.service';
+import {
+  LeaderboardCategory,
+  LeaderboardPeriod,
+  LeaderboardScope,
+  LeaderboardsService,
+} from './leaderboards.service';
 
 class UpdateVisibilityDto {
   @IsBoolean()
@@ -20,6 +25,7 @@ export class LeaderboardsController {
   getLeaderboard(
     @Query('scope') scope: LeaderboardScope = 'college',
     @Query('period') period: LeaderboardPeriod = 'all_time',
+    @Query('category') category: LeaderboardCategory = 'overall',
     @Query('branch') branch?: string,
     @Query('year') year?: string,
     @Query('section') section?: string,
@@ -28,6 +34,7 @@ export class LeaderboardsController {
     return this.leaderboardsService.getBoard({
       scope,
       period,
+      category,
       branch,
       year: year ? Number(year) : undefined,
       section,

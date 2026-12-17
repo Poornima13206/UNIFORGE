@@ -10,8 +10,18 @@ export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
   @Get()
-  list(@CurrentUser() user: AuthUser, @Query('unreadOnly') unreadOnly?: string) {
-    return this.notificationsService.listForUser(user.userId, unreadOnly === 'true');
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query('unreadOnly') unreadOnly?: string,
+    @Query('type') type?: string,
+  ) {
+    return this.notificationsService.listForUser(user.userId, unreadOnly === 'true', type);
+  }
+
+  @Get('unread-count')
+  async unreadCount(@CurrentUser() user: AuthUser) {
+    const unreadCount = await this.notificationsService.getUnreadCount(user.userId);
+    return { unreadCount };
   }
 
   @Patch('read-all')

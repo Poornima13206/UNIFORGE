@@ -10,6 +10,14 @@ import {
 
 export type LeaderboardScope = 'college' | 'branch' | 'section' | 'batch';
 export type LeaderboardPeriod = 'month' | 'all_time';
+export type LeaderboardCategory =
+  | 'overall'
+  | 'dsa'
+  | 'leetcode'
+  | 'github'
+  | 'quizzes'
+  | 'hackathons'
+  | 'projects';
 
 export interface LeaderboardEntry {
   rank: number;
@@ -21,10 +29,13 @@ export interface LeaderboardEntry {
   section: string;
   batch: number;
   score: number;
+  progress: number;
+  metricLabel: string;
   easy: number;
   medium: number;
   hard: number;
   currentStreak: number;
+  equippedCharacter: { name: string; assetKey: string; rarity: string } | null;
 }
 
 interface StudentRawMetric {
@@ -37,6 +48,7 @@ interface StudentRawMetric {
   batch: number;
   hideFromLeaderboard: boolean;
   currentStreak: number;
+  equippedCharacter: { name: string; assetKey: string; rarity: string } | null;
   latestEasy: number;
   latestMedium: number;
   latestHard: number;
@@ -72,13 +84,19 @@ export class LeaderboardsService {
       batch: number;
       hide_from_leaderboard: boolean;
       current_streak: number | null;
+      char_name: string | null;
+      char_asset_key: string | null;
+      char_rarity: string | null;
     }>(
       `SELECT s.user_id, s.full_name, s.usn, d.code AS branch, s.year, s.section, s.batch,
-              s.hide_from_leaderboard, COALESCE(st.current_streak, 0) AS current_streak
+              s.hide_from_leaderboard, COALESCE(st.current_streak, 0) AS current_streak,
+              ch.name AS char_name, ch.asset_key AS char_asset_key, ch.rarity AS char_rarity
        FROM students s
        JOIN users u ON u.id = s.user_id
        JOIN departments d ON d.id = s.department_id
        LEFT JOIN streaks st ON st.student_id = s.user_id
+       LEFT JOIN student_characters sc ON sc.student_id = s.user_id AND sc.is_equipped = TRUE
+       LEFT JOIN characters ch ON ch.id = sc.character_id
        WHERE u.status = 'active'`,
     );
 
@@ -157,6 +175,13 @@ export class LeaderboardsService {
         batch: stu.batch,
         hideFromLeaderboard: stu.hide_from_leaderboard,
         currentStreak: stu.current_streak ?? 0,
+        equippedCharacter: stu.char_name
+          ? {
+              name: stu.char_name,
+              assetKey: stu.char_asset_key ?? 'byte',
+              rarity: stu.char_rarity ?? 'common',
+            }
+          : null,
         latestEasy: latest?.easy ?? 0,
         latestMedium: latest?.medium ?? 0,
         latestHard: latest?.hard ?? 0,
@@ -215,15 +240,19 @@ export class LeaderboardsService {
   async getBoard(params: {
     scope: LeaderboardScope;
     period: LeaderboardPeriod | 'most_improved';
+    category?: LeaderboardCategory;
     branch?: string;
     year?: number;
     section?: string;
     batch?: number;
   }): Promise<LeaderboardEntry[]> {
+    const category = params.category ?? 'overall';
     const metrics = await this.computeAllStudentMetrics();
     const filtered = metrics.filter((m) => {
       if (m.hideFromLeaderboard) return false;
-      if (params.period === 'most_improved' && !m.mostImprovedEligible) return false;
+      if (category === 'overall' && params.period === 'most_improved' && !m.mostImprovedEligible) {
+        return false;
+      }
       if (params.scope === 'branch' && params.branch) {
         return m.branch.toUpperCase() === params.branch.toUpperCase();
       }
@@ -239,6 +268,10 @@ export class LeaderboardsService {
       }
       return true;
     });
+
+    if (category !== 'overall') {
+      return this.buildCategoryBoard(category, filtered);
+    }
 
     const getScore = (m: StudentRawMetric) => {
       if (params.period === 'most_improved') return m.mostImprovedDelta;
@@ -268,21 +301,181 @@ export class LeaderboardsService {
       }
     }
 
-    return sorted.map((m, idx) => ({
-      rank: idx + 1,
-      studentId: m.studentId,
-      fullName: m.fullName,
-      usn: m.usn,
-      branch: m.branch,
-      year: m.year,
-      section: m.section,
-      batch: m.batch,
-      score: getScore(m),
-      easy: m.latestEasy,
-      medium: m.latestMedium,
-      hard: m.latestHard,
-      currentStreak: m.currentStreak,
-    }));
+    const topScore = Math.max(
+      1,
+      getScore(
+        sorted[0] ??
+          ({
+            allTimeScore: 1,
+            monthScore: 1,
+            mostImprovedDelta: 1,
+          } as StudentRawMetric),
+      ),
+    );
+
+    return sorted.map((m, idx) => {
+      const score = getScore(m);
+      return {
+        rank: idx + 1,
+        studentId: m.studentId,
+        fullName: m.fullName,
+        usn: m.usn,
+        branch: m.branch,
+        year: m.year,
+        section: m.section,
+        batch: m.batch,
+        score,
+        progress: Math.min(100, Math.round((score / topScore) * 100)),
+        metricLabel: `${score} pts`,
+        easy: m.latestEasy,
+        medium: m.latestMedium,
+        hard: m.latestHard,
+        currentStreak: m.currentStreak,
+        equippedCharacter: m.equippedCharacter,
+      };
+    });
+  }
+
+  private async buildCategoryBoard(
+    category: Exclude<LeaderboardCategory, 'overall'>,
+    cohorts: StudentRawMetric[],
+  ): Promise<LeaderboardEntry[]> {
+    const extraScores = new Map<string, { score: number; progress: number; label: string }>();
+
+    if (category === 'dsa') {
+      const [totRes, rowsRes] = await Promise.all([
+        this.db.query<{ cnt: string }>(
+          `SELECT COUNT(*) AS cnt FROM roadmap_items WHERE track = 'dsa_sde'`,
+        ),
+        this.db.query<{ student_id: string; cnt: string }>(
+          `SELECT student_id, COUNT(*)::text AS cnt FROM student_roadmap_progress GROUP BY student_id`,
+        ),
+      ]);
+      const totalItems = Math.max(1, Number(totRes.rows[0]?.cnt ?? 1));
+      for (const r of rowsRes.rows) {
+        const done = Number(r.cnt);
+        const pct = Math.min(100, Math.round((done / totalItems) * 100));
+        extraScores.set(r.student_id, {
+          score: pct,
+          progress: pct,
+          label: `${done} tasks (${pct}%)`,
+        });
+      }
+    } else if (category === 'leetcode') {
+      for (const m of cohorts) {
+        const total = m.latestEasy + m.latestMedium + m.latestHard;
+        extraScores.set(m.studentId, {
+          score: total,
+          progress: Math.min(100, Math.round((total / 250) * 100)),
+          label: `${total} solved`,
+        });
+      }
+    } else if (category === 'github') {
+      const res = await this.db.query<{
+        student_id: string;
+        public_repos: number;
+        total_commits: number;
+      }>(`SELECT student_id, public_repos, total_commits FROM github_stats`);
+      for (const r of res.rows) {
+        const score = Number(r.total_commits) + Number(r.public_repos) * 5;
+        extraScores.set(r.student_id, {
+          score,
+          progress: Math.min(100, Math.round((score / 150) * 100)),
+          label: `${r.total_commits} commits · ${r.public_repos} repos`,
+        });
+      }
+    } else if (category === 'quizzes') {
+      const res = await this.db.query<{
+        student_id: string;
+        attempts: string;
+        avg_pct: string;
+      }>(
+        `SELECT student_id, COUNT(*)::text AS attempts,
+                ROUND(AVG(CASE WHEN total_questions > 0 THEN (score::numeric / total_questions) * 100 ELSE 0 END))::text AS avg_pct
+         FROM quiz_attempts
+         WHERE submitted_at IS NOT NULL
+         GROUP BY student_id`,
+      );
+      for (const r of res.rows) {
+        const avg = Number(r.avg_pct ?? 0);
+        const attempts = Number(r.attempts ?? 0);
+        extraScores.set(r.student_id, {
+          score: Math.round(avg * 10 + attempts * 15),
+          progress: Math.min(100, avg),
+          label: `${avg}% avg · ${attempts} quizzes`,
+        });
+      }
+    } else if (category === 'hackathons') {
+      const res = await this.db.query<{ student_id: string; pts: string; cnt: string }>(
+        `SELECT student_id, SUM(pts)::text AS pts, COUNT(*)::text AS cnt
+         FROM (
+           SELECT student_id,
+                  CASE WHEN result = 'winner' THEN 100 WHEN result = 'runner-up' THEN 60 ELSE 30 END AS pts
+           FROM certificates
+           WHERE status = 'approved'
+           UNION ALL
+           SELECT student_id, 40 AS pts
+           FROM student_portfolio_items
+           WHERE category = 'hackathon'
+         ) h
+         GROUP BY student_id`,
+      );
+      for (const r of res.rows) {
+        const pts = Number(r.pts ?? 0);
+        extraScores.set(r.student_id, {
+          score: pts,
+          progress: Math.min(100, Math.round((pts / 200) * 100)),
+          label: `${r.cnt} hackathons (${pts} pts)`,
+        });
+      }
+    } else if (category === 'projects') {
+      const res = await this.db.query<{ student_id: string; cnt: string }>(
+        `SELECT student_id, COUNT(*)::text AS cnt
+         FROM (
+           SELECT student_id FROM student_project_roadmap WHERE status = 'completed'
+           UNION ALL
+           SELECT student_id FROM student_portfolio_items WHERE category IN ('project', 'github_repo')
+         ) p
+         GROUP BY student_id`,
+      );
+      for (const r of res.rows) {
+        const cnt = Number(r.cnt ?? 0);
+        extraScores.set(r.student_id, {
+          score: cnt * 50,
+          progress: Math.min(100, cnt * 20),
+          label: `${cnt} projects`,
+        });
+      }
+    }
+
+    const sorted = [...cohorts].sort((a, b) => {
+      const sa = extraScores.get(a.studentId)?.score ?? 0;
+      const sb = extraScores.get(b.studentId)?.score ?? 0;
+      if (sb !== sa) return sb - sa;
+      return b.allTimeScore - a.allTimeScore || a.usn.localeCompare(b.usn);
+    });
+
+    return sorted.map((m, idx) => {
+      const entry = extraScores.get(m.studentId) ?? { score: 0, progress: 0, label: '0' };
+      return {
+        rank: idx + 1,
+        studentId: m.studentId,
+        fullName: m.fullName,
+        usn: m.usn,
+        branch: m.branch,
+        year: m.year,
+        section: m.section,
+        batch: m.batch,
+        score: entry.score,
+        progress: entry.progress,
+        metricLabel: entry.label,
+        easy: m.latestEasy,
+        medium: m.latestMedium,
+        hard: m.latestHard,
+        currentStreak: m.currentStreak,
+        equippedCharacter: m.equippedCharacter,
+      };
+    });
   }
 
   async getOwnRank(studentId: string): Promise<{

@@ -1,7 +1,17 @@
 'use client';
 
+import { Calendar, CheckCircle2, ExternalLink, Swords, Trophy } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
+import {
+  EmptyState,
+  ErrorBanner,
+  LoadingSkeleton,
+  PageHeader,
+  SectionCard,
+  StatusBadge,
+  SuccessBanner,
+} from '@/components/ui/UniforgeUI';
 import { ApiError, apiFetch } from '@/lib/api';
 
 interface ContestItem {
@@ -31,15 +41,20 @@ interface ContestLeaderboard {
 export default function StudentContestsPage() {
   const [contests, setContests] = useState<ContestItem[]>([]);
   const [selectedBoard, setSelectedBoard] = useState<ContestLeaderboard | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     try {
       const res = await apiFetch<ContestItem[]>('/contests');
       setContests(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load contests');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -47,124 +62,164 @@ export default function StudentContestsPage() {
     void load();
   }, [load]);
 
-  const onJoin = async (id: string) => {
-    await apiFetch(`/contests/${id}/join`, { method: 'POST' });
-    await load();
-    const board = await apiFetch<ContestLeaderboard>(`/contests/${id}/leaderboard`);
-    setSelectedBoard(board);
+  const onJoin = async (id: string, title: string) => {
+    setError(null);
+    try {
+      await apiFetch(`/contests/${id}/join`, { method: 'POST' });
+      setMessage(`Joined "${title}". Good luck!`);
+      await load();
+      const board = await apiFetch<ContestLeaderboard>(`/contests/${id}/leaderboard`);
+      setSelectedBoard(board);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to join contest');
+    }
   };
 
   const onViewBoard = async (id: string) => {
-    const board = await apiFetch<ContestLeaderboard>(`/contests/${id}/leaderboard`);
-    setSelectedBoard(board);
+    setError(null);
+    try {
+      const board = await apiFetch<ContestLeaderboard>(`/contests/${id}/leaderboard`);
+      setSelectedBoard(board);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to load contest standings');
+    }
   };
 
   return (
     <ProtectedRoute allowedRoles={['student']}>
       <div className="space-y-6">
-        <h1 className="text-2xl font-semibold text-ink">Weekly Contests</h1>
+        <PageHeader
+          badge="Campus Coding Contests"
+          title="Weekly Coding Contests"
+          subtitle="Join timed weekly problem sets curated for your college, solve problems on LeetCode during the window, and climb the live standings."
+          icon={<Swords className="h-6 w-6 text-white" />}
+        />
 
-        {error && (
-          <div
-            role="alert"
-            className="rounded-lg border border-status-rejected bg-card px-4 py-3 text-sm text-status-rejected"
-          >
-            {error}
-          </div>
-        )}
+        {error && <ErrorBanner message={error} onRetry={load} />}
+        {message && <SuccessBanner message={message} />}
 
-        {contests.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card p-6 text-sm text-muted">
-            No weekly contests scheduled yet.
-          </div>
+        {loading ? (
+          <LoadingSkeleton rows={2} />
+        ) : contests.length === 0 ? (
+          <SectionCard>
+            <EmptyState
+              icon={<Trophy className="h-6 w-6" />}
+              title="No Weekly Contests Scheduled Yet"
+              description="Check back soon! College administrators schedule timed weekly contests right here."
+            />
+          </SectionCard>
         ) : (
           <div className="space-y-4">
-            {contests.map((c) => (
-              <section key={c.id} className="rounded-xl border border-border bg-card p-6">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-lg font-semibold text-ink">{c.title}</h2>
-                    <p className="font-mono text-xs text-muted">
-                      {new Date(c.startsAt).toLocaleString()} →{' '}
-                      {new Date(c.endsAt).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    {!c.joined ? (
+            {contests.map((c) => {
+              const ended = new Date(c.endsAt).getTime() < Date.now();
+              return (
+                <SectionCard key={c.id} interactive>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-lg font-bold text-ink">{c.title}</h2>
+                        <StatusBadge tone={ended ? 'neutral' : 'approved'}>
+                          {ended ? 'Completed' : 'Active Window'}
+                        </StatusBadge>
+                      </div>
+                      {c.description && <p className="mt-1 text-xs text-muted">{c.description}</p>}
+                      <p className="mt-1.5 flex items-center gap-1.5 font-mono text-xs text-muted">
+                        <Calendar className="h-3.5 w-3.5" />
+                        {new Date(c.startsAt).toLocaleString()} → {new Date(c.endsAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {!c.joined ? (
+                        <button
+                          type="button"
+                          onClick={() => void onJoin(c.id, c.title)}
+                          className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
+                        >
+                          Join Contest
+                        </button>
+                      ) : (
+                        <StatusBadge tone="approved">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Joined ({c.problemsSolved}/{c.problems.length})
+                        </StatusBadge>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void onJoin(c.id)}
-                        className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-card"
+                        onClick={() => void onViewBoard(c.id)}
+                        className="rounded-xl border border-border bg-subtle px-3.5 py-2 text-xs font-semibold text-ink hover:border-primary"
                       >
-                        Join Contest
+                        Standings
                       </button>
-                    ) : (
-                      <span className="rounded-full bg-primary-tint px-3 py-1 font-mono text-xs text-primary">
-                        Joined ({c.problemsSolved}/{c.problems.length})
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void onViewBoard(c.id)}
-                      className="rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-medium text-ink"
-                    >
-                      Standings
-                    </button>
+                    </div>
                   </div>
-                </div>
 
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {c.problems.map((p) => (
-                    <a
-                      key={p.slug}
-                      href={p.link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rounded border border-border bg-canvas px-3 py-1 text-xs text-ink hover:border-primary"
-                    >
-                      {p.title} ({p.difficulty})
-                    </a>
-                  ))}
-                </div>
-              </section>
-            ))}
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {c.problems.map((p) => (
+                      <a
+                        key={p.slug}
+                        href={p.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-subtle px-3 py-1.5 text-xs font-medium text-ink hover:border-primary hover:text-primary"
+                      >
+                        {p.title}
+                        <span className="font-mono text-[10px] text-muted">({p.difficulty})</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ))}
+                  </div>
+                </SectionCard>
+              );
+            })}
           </div>
         )}
 
         {selectedBoard && (
-          <section className="rounded-xl border border-border bg-card p-6">
-            <h2 className="text-lg font-semibold text-ink">
+          <SectionCard>
+            <h2 className="text-lg font-bold text-ink">
               Standings: {selectedBoard.contest.title}
             </h2>
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted">
-                    <th className="py-2 pr-4">Rank</th>
-                    <th className="py-2 pr-4">Student</th>
-                    <th className="py-2 pr-4">Solved</th>
-                    <th className="py-2 text-right">Earliest Finish</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {selectedBoard.leaderboard.map((row) => (
-                    <tr key={row.studentId}>
-                      <td className="py-2 pr-4 font-mono text-primary">#{row.rank}</td>
-                      <td className="py-2 pr-4">
-                        {row.fullName} ({row.usn})
-                      </td>
-                      <td className="py-2 pr-4 font-mono">{row.problemsSolved}</td>
-                      <td className="py-2 text-right font-mono text-xs text-muted">
-                        {row.earliestFinishAt
-                          ? new Date(row.earliestFinishAt).toLocaleString()
-                          : '—'}
-                      </td>
+            {selectedBoard.leaderboard.length === 0 ? (
+              <div className="mt-3">
+                <EmptyState
+                  title="No Participants Yet"
+                  description="Join the contest to appear on the standings."
+                />
+              </div>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-xs uppercase text-muted">
+                      <th className="py-2 pr-4">Rank</th>
+                      <th className="py-2 pr-4">Student</th>
+                      <th className="py-2 pr-4">Solved</th>
+                      <th className="py-2 text-right">Earliest Finish</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {selectedBoard.leaderboard.map((row) => (
+                      <tr key={row.studentId} className="hover:bg-subtle/60">
+                        <td className="py-2.5 pr-4 font-mono font-bold text-primary">
+                          #{row.rank}
+                        </td>
+                        <td className="py-2.5 pr-4 font-medium text-ink">
+                          {row.fullName}{' '}
+                          <span className="font-mono text-xs text-muted">({row.usn})</span>
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono">{row.problemsSolved}</td>
+                        <td className="py-2.5 text-right font-mono text-xs text-muted">
+                          {row.earliestFinishAt
+                            ? new Date(row.earliestFinishAt).toLocaleString()
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </SectionCard>
         )}
       </div>
     </ProtectedRoute>

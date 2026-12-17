@@ -6,7 +6,16 @@ export type NotificationType =
   | 'certificate_decision'
   | 'announcement'
   | 'proctor_alert'
-  | 'proctee_message';
+  | 'proctee_message'
+  | 'connection_request'
+  | 'connection_accepted'
+  | 'quiz_result'
+  | 'achievement_unlocked'
+  | 'coin_reward'
+  | 'badge_earned'
+  | 'roadmap_milestone'
+  | 'contest_upcoming'
+  | 'account_issue';
 
 export interface NotificationRow {
   id: string;
@@ -64,17 +73,39 @@ export class NotificationsService {
     }
   }
 
-  async listForUser(userId: string, unreadOnly = false): Promise<NotificationRow[]> {
-    const filter = unreadOnly ? 'AND is_read = FALSE' : '';
+  async listForUser(
+    userId: string,
+    unreadOnly = false,
+    category?: string,
+  ): Promise<NotificationRow[]> {
+    const conditions = ['recipient_id = $1'];
+    const params: unknown[] = [userId];
+    if (unreadOnly) {
+      conditions.push('is_read = FALSE');
+    }
+    if (category && category !== 'all') {
+      params.push(category);
+      conditions.push(`type = $${params.length}`);
+    }
     const res = await this.db.query<NotificationRow>(
       `SELECT id, recipient_id, type, title, body, reference_id, is_read, created_at
        FROM notifications
-       WHERE recipient_id = $1 ${filter}
+       WHERE ${conditions.join(' AND ')}
        ORDER BY created_at DESC
        LIMIT 100`,
-      [userId],
+      params,
     );
     return res.rows;
+  }
+
+  async getUnreadCount(userId: string): Promise<number> {
+    const res = await this.db.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM notifications
+       WHERE recipient_id = $1 AND is_read = FALSE`,
+      [userId],
+    );
+    return Number(res.rows[0]?.count ?? 0);
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {

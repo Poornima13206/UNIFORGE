@@ -5,12 +5,14 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { RateLimiterService } from '../common/services/rate-limiter.service';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { DatabaseService } from '../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { CreateReportDto, ResolveReportDto } from './dto/connections.dto';
 
 @Injectable()
@@ -19,11 +21,12 @@ export class ConnectionsService {
     private readonly db: DatabaseService,
     private readonly rateLimiter: RateLimiterService,
     private readonly auditService: AuditService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   async searchPeers(
     viewerId: string,
-    filters: { search?: string; branch?: string; year?: number },
+    filters: { search?: string; branch?: string; year?: number; skills?: string },
   ) {
     const rate = await this.rateLimiter.consume(
       `peer_search:${viewerId}`,
@@ -38,6 +41,7 @@ export class ConnectionsService {
     const conditions = [
       `u.status = 'active'`,
       `s.user_id <> $1`,
+      `COALESCE(s.profile_visibility, 'college') <> 'private'`,
       `NOT EXISTS (
          SELECT 1 FROM blocks b
          WHERE (b.blocker_id = $1 AND b.blocked_id = s.user_id)
@@ -56,7 +60,14 @@ export class ConnectionsService {
     if (filters.search && filters.search.trim().length > 0) {
       params.push(`%${filters.search.trim()}%`);
       const p = `$${params.length}`;
-      conditions.push(`(s.full_name ILIKE ${p} OR s.usn ILIKE ${p})`);
+      conditions.push(
+        `(s.full_name ILIKE ${p} OR s.usn ILIKE ${p} OR s.headline ILIKE ${p} OR s.skills::text ILIKE ${p})`,
+      );
+    }
+    if (filters.skills && filters.skills.trim().length > 0) {
+      params.push(`%${filters.skills.trim()}%`);
+      const p = `$${params.length}`;
+      conditions.push(`(s.skills::text ILIKE ${p} OR s.bio ILIKE ${p})`);
     }
 
     const res = await this.db.query<{
@@ -67,26 +78,61 @@ export class ConnectionsService {
       year: number;
       section: string;
       batch: number;
+      bio: string;
+      headline: string;
+      avatar_url: string;
+      skills: string[];
+      conn_id: string | null;
+      conn_status: string | null;
+      conn_requester: string | null;
     }>(
-      `SELECT s.user_id, s.full_name, s.usn, d.code AS branch, s.year, s.section, s.batch
+      `SELECT s.user_id, s.full_name, s.usn, d.code AS branch, s.year, s.section, s.batch,
+              s.bio, COALESCE(s.headline, '') AS headline, COALESCE(s.avatar_url, '') AS avatar_url,
+              COALESCE(s.skills, '[]'::jsonb) AS skills,
+              c.id AS conn_id, c.status AS conn_status, c.requester_id AS conn_requester
        FROM students s
        JOIN users u ON u.id = s.user_id
        JOIN departments d ON d.id = s.department_id
+       LEFT JOIN connections c
+         ON (c.requester_id = $1 AND c.addressee_id = s.user_id)
+         OR (c.requester_id = s.user_id AND c.addressee_id = $1)
        WHERE ${conditions.join(' AND ')}
        ORDER BY s.full_name ASC
-       LIMIT 50`,
+       LIMIT 60`,
       params,
     );
 
-    return res.rows.map((r) => ({
-      studentId: r.user_id,
-      fullName: r.full_name,
-      usn: r.usn,
-      branch: r.branch,
-      year: r.year,
-      section: r.section,
-      batch: r.batch,
-    }));
+    return res.rows.map((r) => {
+      let connectionState:
+        | 'none'
+        | 'accepted'
+        | 'pending_outgoing'
+        | 'pending_incoming'
+        | 'rejected' = 'none';
+      if (r.conn_status === 'accepted') {
+        connectionState = 'accepted';
+      } else if (r.conn_status === 'pending') {
+        connectionState = r.conn_requester === viewerId ? 'pending_outgoing' : 'pending_incoming';
+      } else if (r.conn_status === 'rejected') {
+        connectionState = 'rejected';
+      }
+
+      return {
+        studentId: r.user_id,
+        fullName: r.full_name,
+        usn: r.usn,
+        branch: r.branch,
+        year: r.year,
+        section: r.section,
+        batch: r.batch,
+        bio: r.bio,
+        headline: r.headline,
+        avatarUrl: r.avatar_url,
+        skills: r.skills ?? [],
+        connectionId: r.conn_id,
+        connectionState,
+      };
+    });
   }
 
   async sendRequest(requesterId: string, targetStudentId: string) {
@@ -94,11 +140,16 @@ export class ConnectionsService {
       throw new UnprocessableEntityException('Cannot connect with yourself');
     }
 
-    const target = await this.db.query(
-      `SELECT s.user_id FROM students s JOIN users u ON u.id = s.user_id WHERE s.user_id = $1 AND u.status = 'active'`,
-      [targetStudentId],
-    );
-    if (target.rows.length === 0) {
+    const [requesterRes, targetRes] = await Promise.all([
+      this.db.query<{ full_name: string }>(`SELECT full_name FROM students WHERE user_id = $1`, [
+        requesterId,
+      ]),
+      this.db.query(
+        `SELECT s.user_id FROM students s JOIN users u ON u.id = s.user_id WHERE s.user_id = $1 AND u.status = 'active'`,
+        [targetStudentId],
+      ),
+    ]);
+    if (targetRes.rows.length === 0) {
       throw new NotFoundException('Target student not found');
     }
 
@@ -128,6 +179,18 @@ export class ConnectionsService {
        RETURNING id`,
       [requesterId, targetStudentId],
     );
+
+    const requesterName = requesterRes.rows[0]?.full_name ?? 'A peer';
+    await this.notifications
+      ?.create({
+        recipientId: targetStudentId,
+        type: 'connection_request',
+        title: 'New Peer Connection Request',
+        body: `${requesterName} sent you a connection request.`,
+        referenceId: res.rows[0].id,
+      })
+      .catch(() => undefined);
+
     return { id: res.rows[0].id, status: 'pending' };
   }
 
@@ -136,10 +199,11 @@ export class ConnectionsService {
     studentId: string,
     decision: 'accepted' | 'rejected',
   ) {
-    const res = await this.db.query<{ addressee_id: string; status: string }>(
-      `SELECT addressee_id, status FROM connections WHERE id = $1`,
-      [connectionId],
-    );
+    const res = await this.db.query<{
+      requester_id: string;
+      addressee_id: string;
+      status: string;
+    }>(`SELECT requester_id, addressee_id, status FROM connections WHERE id = $1`, [connectionId]);
     const conn = res.rows[0];
     if (!conn) {
       throw new NotFoundException('Connection request not found');
@@ -155,6 +219,24 @@ export class ConnectionsService {
       decision,
       connectionId,
     ]);
+
+    if (decision === 'accepted' && this.notifications) {
+      const responderRes = await this.db.query<{ full_name: string }>(
+        `SELECT full_name FROM students WHERE user_id = $1`,
+        [studentId],
+      );
+      const responderName = responderRes.rows[0]?.full_name ?? 'A peer';
+      await this.notifications
+        .create({
+          recipientId: conn.requester_id,
+          type: 'connection_accepted',
+          title: 'Connection Request Accepted',
+          body: `${responderName} accepted your connection request.`,
+          referenceId: connectionId,
+        })
+        .catch(() => undefined);
+    }
+
     return { status: decision };
   }
 
@@ -168,11 +250,18 @@ export class ConnectionsService {
       peer_name: string;
       peer_usn: string;
       peer_branch: string;
+      peer_year: number;
+      peer_section: string;
+      peer_headline: string;
+      peer_skills: string[];
       created_at: string;
     }>(
       `SELECT c.id, c.requester_id, c.addressee_id, c.status,
               CASE WHEN c.requester_id = $1 THEN c.addressee_id ELSE c.requester_id END AS peer_id,
-              s.full_name AS peer_name, s.usn AS peer_usn, d.code AS peer_branch, c.created_at
+              s.full_name AS peer_name, s.usn AS peer_usn, d.code AS peer_branch,
+              s.year AS peer_year, s.section AS peer_section,
+              COALESCE(s.headline, '') AS peer_headline,
+              COALESCE(s.skills, '[]'::jsonb) AS peer_skills, c.created_at
        FROM connections c
        JOIN students s ON s.user_id = (CASE WHEN c.requester_id = $1 THEN c.addressee_id ELSE c.requester_id END)
        JOIN users u ON u.id = s.user_id
@@ -197,6 +286,10 @@ export class ConnectionsService {
         fullName: r.peer_name,
         usn: r.peer_usn,
         branch: r.peer_branch,
+        year: r.peer_year,
+        section: r.peer_section,
+        headline: r.peer_headline,
+        skills: r.peer_skills ?? [],
       },
       createdAt: r.created_at,
     }));

@@ -18,11 +18,33 @@ export class CreateCertificateDto {
   title!: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  issuingOrganization?: string;
+
+  @IsOptional()
   @IsIn(['certificate', 'leetcode_screenshot'])
   submissionType?: 'certificate' | 'leetcode_screenshot';
 
-  @IsIn(['technical', 'sports', 'cultural', 'research', 'internship'])
-  category!: 'technical' | 'sports' | 'cultural' | 'research' | 'internship';
+  @IsIn([
+    'technical',
+    'sports',
+    'cultural',
+    'research',
+    'internship',
+    'hackathon',
+    'workshop',
+    'department_contribution',
+  ])
+  category!:
+    | 'technical'
+    | 'sports'
+    | 'cultural'
+    | 'research'
+    | 'internship'
+    | 'hackathon'
+    | 'workshop'
+    | 'department_contribution';
 
   @IsIn(['college', 'state', 'national', 'international'])
   level!: 'college' | 'state' | 'national' | 'international';

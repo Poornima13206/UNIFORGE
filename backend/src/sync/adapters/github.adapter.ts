@@ -82,16 +82,45 @@ export class GitHubAdapter {
   async fetchPublicStats(username: string): Promise<{
     publicRepos: number;
     totalCommits: number;
+    avatarUrl: string;
+    profileBio: string;
     languages: Array<{ name: string; count: number }>;
+    recentActivity: Array<{ date: string; count: number }>;
     repositories: Array<{
       name: string;
       url: string;
       description: string | null;
       language: string | null;
       stars: number;
+      forks: number;
       updatedAt: string;
     }>;
   }> {
+    let avatarUrl = '';
+    let profileBio = '';
+    try {
+      const profileRes = await fetch(
+        `https://api.github.com/users/${encodeURIComponent(username)}`,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'college-competition-platform',
+          },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (profileRes.ok) {
+        const profile = (await profileRes.json()) as {
+          avatar_url?: string;
+          bio?: string | null;
+        };
+        avatarUrl = profile.avatar_url ?? '';
+        profileBio = profile.bio ?? '';
+      }
+    } catch {
+      // Non-fatal
+    }
+
     const reposRes = await fetch(
       `https://api.github.com/users/${encodeURIComponent(username)}/repos?sort=updated&per_page=30`,
       {
@@ -113,6 +142,7 @@ export class GitHubAdapter {
       description: string | null;
       language: string | null;
       stargazers_count: number;
+      forks_count?: number;
       updated_at: string;
       fork: boolean;
     }>;
@@ -127,9 +157,10 @@ export class GitHubAdapter {
 
     // Approximate recent commit activity via public events (official GitHub REST endpoint, no extra auth needed)
     let totalCommits = 0;
+    const activityByDate = new Map<string, number>();
     try {
       const eventsRes = await fetch(
-        `https://api.github.com/users/${encodeURIComponent(username)}/events/public?per_page=50`,
+        `https://api.github.com/users/${encodeURIComponent(username)}/events/public?per_page=100`,
         {
           headers: {
             Accept: 'application/vnd.github+json',
@@ -141,11 +172,18 @@ export class GitHubAdapter {
       if (eventsRes.ok) {
         const events = (await eventsRes.json()) as Array<{
           type: string;
+          created_at?: string;
           payload?: { size?: number };
         }>;
         for (const ev of events) {
           if (ev.type === 'PushEvent') {
-            totalCommits += ev.payload?.size ?? 1;
+            const count = ev.payload?.size ?? 1;
+            totalCommits += count;
+            if (ev.created_at) {
+              const istMs = new Date(ev.created_at).getTime() + 5.5 * 60 * 60 * 1000;
+              const dateIst = new Date(istMs).toISOString().slice(0, 10);
+              activityByDate.set(dateIst, (activityByDate.get(dateIst) ?? 0) + count);
+            }
           }
         }
       }
@@ -156,15 +194,22 @@ export class GitHubAdapter {
     return {
       publicRepos: nonForks.length,
       totalCommits,
+      avatarUrl,
+      profileBio,
       languages: Array.from(langCounts.entries())
         .map(([name, count]) => ({ name, count }))
         .sort((a, b) => b.count - a.count),
+      recentActivity: Array.from(activityByDate.entries()).map(([date, count]) => ({
+        date,
+        count,
+      })),
       repositories: nonForks.slice(0, 12).map((r) => ({
         name: r.name,
         url: r.html_url,
         description: r.description,
         language: r.language,
         stars: r.stargazers_count,
+        forks: r.forks_count ?? 0,
         updatedAt: r.updated_at,
       })),
     };

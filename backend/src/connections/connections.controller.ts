@@ -35,11 +35,13 @@ export class ConnectionsController {
     @Query('search') search?: string,
     @Query('branch') branch?: string,
     @Query('year') year?: string,
+    @Query('skills') skills?: string,
   ) {
     return this.connectionsService.searchPeers(user.userId, {
       search,
       branch,
       year: year ? Number(year) : undefined,
+      skills,
     });
   }
 

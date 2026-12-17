@@ -19,8 +19,8 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'College Competition Platform',
-  description: 'Single-college coding, projects, and achievement competition platform',
+  title: 'Uniforge · College Competition Platform',
+  description: 'AI-powered single-college student coding, projects, and achievement ecosystem',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

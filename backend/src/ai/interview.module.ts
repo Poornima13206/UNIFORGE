@@ -8,23 +8,47 @@ import {
   Injectable,
   Module,
   NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
   UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser, Roles } from '../auth/decorators/auth.decorators';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { DatabaseService } from '../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ReadinessModule } from '../readiness/readiness.module';
 import { ReadinessService } from '../readiness/readiness.service';
+import { RewardsModule } from '../rewards/rewards.module';
+import { RewardsService } from '../rewards/rewards.service';
 import { LlmProviderService } from './llm-provider.service';
 import { RagService } from './rag.service';
+
+export const INTERVIEW_CATEGORIES = [
+  'technical',
+  'hr',
+  'java',
+  'python',
+  'dbms',
+  'oop',
+  'dsa',
+] as const;
+
+export class StartInterviewDto {
+  @IsOptional()
+  @IsIn(INTERVIEW_CATEGORIES)
+  category?: (typeof INTERVIEW_CATEGORIES)[number];
+
+  @IsOptional()
+  @IsIn(['easy', 'medium', 'hard'])
+  difficulty?: 'easy' | 'medium' | 'hard';
+}
 
 export class SubmitInterviewAnswerDto {
   @IsString()
@@ -44,6 +68,8 @@ export class InterviewService {
     private readonly ragService: RagService,
     private readonly llm: LlmProviderService,
     private readonly readinessService: ReadinessService,
+    @Optional() private readonly rewardsService?: RewardsService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   async getWeeklyUsage(studentId: string): Promise<{ used: number; cap: number }> {
@@ -61,7 +87,7 @@ export class InterviewService {
     };
   }
 
-  async startSession(studentId: string) {
+  async startSession(studentId: string, dto: StartInterviewDto = {}) {
     const usage = await this.getWeeklyUsage(studentId);
     if (usage.used >= usage.cap) {
       throw new UnprocessableEntityException(
@@ -69,8 +95,14 @@ export class InterviewService {
       );
     }
 
+    const category = dto.category ?? 'technical';
+    const difficulty = dto.difficulty ?? 'medium';
+
     await this.ragService.rebuildStudentKnowledgeBase(studentId);
-    const chunks = await this.ragService.retrieveOwnChunks(studentId);
+    const chunks = await this.ragService.retrieveOwnChunks(
+      studentId,
+      `${category} ${difficulty} completed problems projects quizzes`,
+    );
 
     if (chunks.length === 0) {
       return {
@@ -83,6 +115,8 @@ export class InterviewService {
     const firstQ = await this.llm.generateInterviewQuestion({
       retrievedContext: chunks.map((c) => c.chunkText),
       previousTurns: [],
+      category,
+      difficulty,
     });
 
     const expiresAt = new Date(
@@ -91,14 +125,16 @@ export class InterviewService {
 
     const sessionId = await this.db.withTransaction(async (client) => {
       const sRes = await client.query<{ id: string }>(
-        `INSERT INTO interview_sessions (student_id, status, turn_count, max_turns, retrieved_chunk_ids, expires_at)
-         VALUES ($1, 'in_progress', 1, $2, $3, $4::timestamptz)
+        `INSERT INTO interview_sessions (student_id, status, turn_count, max_turns, retrieved_chunk_ids, expires_at, category, difficulty)
+         VALUES ($1, 'in_progress', 1, $2, $3, $4::timestamptz, $5, $6)
          RETURNING id`,
         [
           studentId,
           PLATFORM_CONFIG.ai.maxTurnsPerSession,
           JSON.stringify(chunks.map((c) => c.id)),
           expiresAt,
+          category,
+          difficulty,
         ],
       );
       const sid = sRes.rows[0].id;
@@ -250,8 +286,20 @@ export class InterviewService {
   async listMySessions(studentId: string) {
     const [usage, sessionsRes] = await Promise.all([
       this.getWeeklyUsage(studentId),
-      this.db.query(
-        `SELECT s.id, s.status, s.turn_count, s.max_turns, s.started_at, s.completed_at,
+      this.db.query<{
+        id: string;
+        status: string;
+        category: string;
+        difficulty: string;
+        turn_count: number;
+        max_turns: number;
+        started_at: string;
+        completed_at: string | null;
+        overall_score: string | null;
+        weak_topics: string[] | null;
+        suggestions: string | null;
+      }>(
+        `SELECT s.id, s.status, s.category, s.difficulty, s.turn_count, s.max_turns, s.started_at, s.completed_at,
                 r.overall_score, r.weak_topics, r.suggestions
          FROM interview_sessions s
          LEFT JOIN interview_reports r ON r.session_id = s.id
@@ -261,8 +309,22 @@ export class InterviewService {
         [studentId],
       ),
     ]);
+    const scored = sessionsRes.rows
+      .filter((s) => s.overall_score !== null)
+      .map((s) => Number(s.overall_score));
+    const avgScore =
+      scored.length > 0
+        ? Math.round((scored.reduce((a, b) => a + b, 0) / scored.length) * 10) / 10
+        : null;
+
     return {
       usage,
+      llmConfigured: this.llm.hasLiveLlmKey(),
+      stats: {
+        totalSessions: sessionsRes.rows.length,
+        completedSessions: sessionsRes.rows.filter((s) => s.status === 'completed').length,
+        averageScore: avgScore,
+      },
       privacyNotice:
         'AI interviews read only your completed roadmap items, solved problem topics, quiz scores, and GitHub project summaries. Interview turns are stored to generate your readiness report and deleted if your account is removed.',
       sessions: sessionsRes.rows,
@@ -357,6 +419,31 @@ export class InterviewService {
 
     await this.readinessService.recomputeForStudent(studentId);
 
+    if (this.rewardsService) {
+      await this.rewardsService.awardIdempotentCoins({
+        studentId,
+        amount: PLATFORM_CONFIG.coins.aiInterviewComplete,
+        reason: `Completed AI Interview (${avgScore}/100)`,
+        idempotencyKey: `ai_interview_complete:${sessionId}`,
+      });
+      await this.rewardsService.awardIdempotentXp({
+        studentId,
+        amount: 50,
+        reason: 'Completed AI mock interview',
+        idempotencyKey: `ai_interview_xp:${sessionId}`,
+      });
+    }
+
+    if (this.notifications) {
+      await this.notifications.create({
+        recipientId: studentId,
+        type: 'achievement_unlocked',
+        title: `AI Interview Completed (${avgScore}/100)`,
+        body: `Your interview feedback report is ready and you earned +${PLATFORM_CONFIG.coins.aiInterviewComplete} coins.`,
+        referenceId: sessionId,
+      });
+    }
+
     return { overallScore: avgScore, correctnessSummary, weakTopics, suggestions };
   }
 }
@@ -373,8 +460,8 @@ export class InterviewController {
   }
 
   @Post('start')
-  start(@CurrentUser() user: AuthUser) {
-    return this.interviewService.startSession(user.userId);
+  start(@CurrentUser() user: AuthUser, @Body() dto: StartInterviewDto) {
+    return this.interviewService.startSession(user.userId, dto);
   }
 
   @Post(':id/answer')
@@ -400,7 +487,7 @@ export class InterviewController {
 }
 
 @Module({
-  imports: [ReadinessModule],
+  imports: [ReadinessModule, RewardsModule],
   controllers: [InterviewController],
   providers: [LlmProviderService, RagService, InterviewService],
   exports: [LlmProviderService, RagService, InterviewService],

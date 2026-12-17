@@ -20,6 +20,12 @@ import { StudentService } from './student.service';
 export class StudentController {
   constructor(private readonly studentService: StudentService) {}
 
+  @Get('student/dashboard')
+  @Roles('student')
+  getDashboard(@CurrentUser() user: AuthUser) {
+    return this.studentService.getDashboardSummary(user.userId);
+  }
+
   @Get('student/profile')
   @Roles('student')
   getOwnProfile(@CurrentUser() user: AuthUser) {
@@ -40,14 +46,17 @@ export class StudentController {
 
   @Get('stats/me')
   @Roles('student')
-  getOwnStats(@CurrentUser() user: AuthUser, @Query('range') range: '7d' | '30d' | 'all' = '30d') {
+  getOwnStats(
+    @CurrentUser() user: AuthUser,
+    @Query('range') range: '7d' | '30d' | '90d' | 'all' = '30d',
+  ) {
     return this.studentService.getStatsByRange(user.userId, range);
   }
 
   @Get('stats/students/:id')
   getPeerStats(
     @Param('id', ParseUUIDPipe) id: string,
-    @Query('range') range: '7d' | '30d' | 'all' = '30d',
+    @Query('range') range: '7d' | '30d' | '90d' | 'all' = '30d',
   ) {
     return this.studentService.getStatsByRange(id, range);
   }

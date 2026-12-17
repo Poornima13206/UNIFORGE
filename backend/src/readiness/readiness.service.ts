@@ -41,33 +41,49 @@ export class ReadinessService {
   constructor(private readonly db: DatabaseService) {}
 
   async recomputeForStudent(studentId: string) {
-    const [roadmapTotRes, roadmapDoneRes, snapRes, githubRes, certsRes, interviewTableRes] =
-      await Promise.all([
-        this.db.query<{ cnt: string }>(
-          `SELECT COUNT(*) AS cnt FROM roadmap_items WHERE track = 'dsa_sde'`,
-        ),
-        this.db.query<{ cnt: string }>(
-          `SELECT COUNT(*) AS cnt FROM student_roadmap_progress WHERE student_id = $1`,
-          [studentId],
-        ),
-        this.db.query<{ easy_count: number; medium_count: number; hard_count: number }>(
-          `SELECT easy_count, medium_count, hard_count FROM leetcode_snapshots
-           WHERE student_id = $1 ORDER BY snapshot_date DESC LIMIT 1`,
-          [studentId],
-        ),
-        this.db.query<{ public_repos: number; total_commits: number }>(
-          `SELECT public_repos, total_commits FROM github_stats WHERE student_id = $1`,
-          [studentId],
-        ),
-        this.db.query<{ level: string; result: string }>(
-          `SELECT level, result FROM certificates
-           WHERE student_id = $1 AND status = 'approved' AND submission_type = 'certificate'`,
-          [studentId],
-        ),
-        this.db.query<{ exists: boolean }>(
-          `SELECT to_regclass('public.interview_reports') IS NOT NULL AS exists`,
-        ),
-      ]);
+    const [
+      roadmapTotRes,
+      roadmapDoneRes,
+      snapRes,
+      githubRes,
+      certsRes,
+      interviewTableRes,
+      portfolioRes,
+      projectRoadmapRes,
+    ] = await Promise.all([
+      this.db.query<{ cnt: string }>(
+        `SELECT COUNT(*) AS cnt FROM roadmap_items WHERE track = 'dsa_sde'`,
+      ),
+      this.db.query<{ cnt: string }>(
+        `SELECT COUNT(*) AS cnt FROM student_roadmap_progress WHERE student_id = $1`,
+        [studentId],
+      ),
+      this.db.query<{ easy_count: number; medium_count: number; hard_count: number }>(
+        `SELECT easy_count, medium_count, hard_count FROM leetcode_snapshots
+         WHERE student_id = $1 ORDER BY snapshot_date DESC LIMIT 1`,
+        [studentId],
+      ),
+      this.db.query<{ public_repos: number; total_commits: number }>(
+        `SELECT public_repos, total_commits FROM github_stats WHERE student_id = $1`,
+        [studentId],
+      ),
+      this.db.query<{ level: string; result: string }>(
+        `SELECT level, result FROM certificates
+         WHERE student_id = $1 AND status = 'approved' AND submission_type = 'certificate'`,
+        [studentId],
+      ),
+      this.db.query<{ exists: boolean }>(
+        `SELECT to_regclass('public.interview_reports') IS NOT NULL AS exists`,
+      ),
+      this.db.query<{ category: string }>(
+        `SELECT category FROM student_portfolio_items WHERE student_id = $1`,
+        [studentId],
+      ),
+      this.db.query<{ cnt: string }>(
+        `SELECT COUNT(*) AS cnt FROM student_project_roadmap WHERE student_id = $1 AND status = 'completed'`,
+        [studentId],
+      ),
+    ]);
 
     const totalRoadmap = Number(roadmapTotRes.rows[0]?.cnt ?? 0);
     const doneRoadmap = Number(roadmapDoneRes.rows[0]?.cnt ?? 0);
@@ -81,9 +97,19 @@ export class ReadinessService {
     const dsaScore = Math.round((0.5 * roadmapPct + 0.5 * codingPct) * 100) / 100;
 
     const gh = githubRes.rows[0];
-    const projectsScore = gh
-      ? Math.min(100, gh.public_repos * 15 + Math.min(40, gh.total_commits))
-      : 0;
+    const portfolioProjectsCount = portfolioRes.rows.filter(
+      (item) => item.category === 'project' || item.category === 'github_repo',
+    ).length;
+    const portfolioCertsCount = portfolioRes.rows.filter(
+      (item) => item.category === 'certification',
+    ).length;
+    const completedRoadmapProjects = Number(projectRoadmapRes.rows[0]?.cnt ?? 0);
+
+    const githubProjectPts = gh ? gh.public_repos * 12 + Math.min(40, gh.total_commits) : 0;
+    const projectsScore = Math.min(
+      100,
+      githubProjectPts + portfolioProjectsCount * 15 + completedRoadmapProjects * 20,
+    );
 
     let rawCertPts = 0;
     for (const c of certsRes.rows) {
@@ -97,7 +123,7 @@ export class ReadinessService {
         ] ?? 1;
       rawCertPts += base * mult;
     }
-    const certificatesScore = Math.min(100, rawCertPts);
+    const certificatesScore = Math.min(100, rawCertPts + portfolioCertsCount * 10);
 
     let interviewScore: number | null = null;
     if (interviewTableRes.rows[0]?.exists) {

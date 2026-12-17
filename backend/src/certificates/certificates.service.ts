@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
@@ -12,6 +13,7 @@ import { RateLimiterService } from '../common/services/rate-limiter.service';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { DatabaseService } from '../database/database.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RewardsService } from '../rewards/rewards.service';
 import { StorageService } from '../storage/storage.service';
 import { toIstDateString } from '../streaks/streak.calculator';
 import { CreateCertificateDto, ReviewCertificateDto } from './dto/certificates.dto';
@@ -34,6 +36,7 @@ export interface CertificateListRow {
   reviewerId: string;
   reviewerName: string;
   title: string;
+  issuingOrganization: string;
   submissionType: 'certificate' | 'leetcode_screenshot';
   category: string;
   level: string;
@@ -56,6 +59,7 @@ export class CertificatesService {
     private readonly notifications: NotificationsService,
     private readonly auditService: AuditService,
     private readonly rateLimiter: RateLimiterService,
+    @Optional() private readonly rewards?: RewardsService,
   ) {}
 
   async listFacultyReviewers(studentId: string) {
@@ -135,15 +139,16 @@ export class CertificatesService {
 
     const insertRes = await this.db.query<{ id: string }>(
       `INSERT INTO certificates (
-         student_id, reviewer_id, title, submission_type, category, level, result,
+         student_id, reviewer_id, title, issuing_organization, submission_type, category, level, result,
          issue_date, academic_year, file_key, file_mime, file_size, status
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, 'pending')
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, 'pending')
        RETURNING id`,
       [
         studentId,
         reviewerId,
         dto.title.trim(),
+        (dto.issuingOrganization ?? '').trim(),
         submissionType,
         dto.category,
         dto.level,
@@ -237,6 +242,28 @@ export class CertificatesService {
     );
   }
 
+  async deleteOwnCertificate(certId: string, studentId: string): Promise<void> {
+    const res = await this.db.query<{ student_id: string; status: string }>(
+      `SELECT student_id, status FROM certificates WHERE id = $1`,
+      [certId],
+    );
+    const cert = res.rows[0];
+    if (!cert) {
+      throw new NotFoundException('Certificate not found');
+    }
+    if (cert.student_id !== studentId) {
+      throw new ForbiddenException('You can only delete your own certificates');
+    }
+    if (cert.status === 'approved') {
+      throw new UnprocessableEntityException('Approved certificates cannot be deleted');
+    }
+
+    await this.db.query(`DELETE FROM certificates WHERE id = $1 AND student_id = $2`, [
+      certId,
+      studentId,
+    ]);
+  }
+
   async reviewCertificate(
     certId: string,
     actor: AuthUser,
@@ -247,10 +274,11 @@ export class CertificatesService {
       student_id: string;
       reviewer_id: string;
       title: string;
+      category: string;
       submission_type: 'certificate' | 'leetcode_screenshot';
       status: string;
     }>(
-      `SELECT id, student_id, reviewer_id, title, submission_type, status
+      `SELECT id, student_id, reviewer_id, title, category, submission_type, status
        FROM certificates
        WHERE id = $1`,
       [certId],
@@ -343,6 +371,70 @@ export class CertificatesService {
         : `"${cert.title}" was ${dto.decision}.`,
       referenceId: certId,
     });
+
+    if (dto.decision === 'approved' && cert.submission_type === 'certificate' && this.rewards) {
+      let coinAmount: number = PLATFORM_CONFIG.coins.approvedCert;
+      let rewardLabel = 'Approved certificate';
+      if (cert.category === 'department_contribution' || /\bdepartment\b/i.test(cert.title)) {
+        coinAmount = PLATFORM_CONFIG.coins.approvedDepartmentContribution;
+        rewardLabel = 'Approved department contribution';
+      } else if (cert.category === 'hackathon' || /\bhackathon\b/i.test(cert.title)) {
+        coinAmount = PLATFORM_CONFIG.coins.approvedHackathonCert;
+        rewardLabel = 'Approved hackathon certificate';
+      } else if (cert.category === 'workshop' || /\bworkshop\b/i.test(cert.title)) {
+        coinAmount = PLATFORM_CONFIG.coins.approvedWorkshopCert;
+        rewardLabel = 'Approved workshop certificate';
+      } else if (cert.category === 'technical') {
+        coinAmount = PLATFORM_CONFIG.coins.approvedTechnicalCert;
+        rewardLabel = 'Approved technical certificate';
+      }
+
+      const normalizedTitle = cert.title.trim().toLowerCase().replace(/\s+/g, ' ');
+      const awarded = await this.rewards
+        .awardIdempotentCoins({
+          studentId: cert.student_id,
+          amount: coinAmount,
+          reason: `${rewardLabel}: ${cert.title}`,
+          idempotencyKey: `approved_cert_coins:${cert.student_id}:${cert.category}:${normalizedTitle}`,
+        })
+        .catch(() => false);
+
+      await this.rewards
+        .awardIdempotentXp({
+          studentId: cert.student_id,
+          amount: PLATFORM_CONFIG.xp.approvedCert,
+          reason: `Approved certificate XP: ${cert.title}`,
+          idempotencyKey: `approved_cert_xp:${cert.student_id}:${cert.category}:${normalizedTitle}`,
+        })
+        .catch(() => false);
+
+      await this.rewards.evaluateBadges(cert.student_id).catch(() => undefined);
+
+      if (awarded) {
+        await this.notifications
+          .create({
+            recipientId: cert.student_id,
+            type: 'coin_reward',
+            title: `+${coinAmount} Coins Earned!`,
+            body: `Your certificate "${cert.title}" was approved.`,
+            referenceId: certId,
+          })
+          .catch(() => undefined);
+
+        await this.db
+          .query(
+            `INSERT INTO activity_feed_events (student_id, event_type, title, description, is_public)
+             SELECT user_id, 'certificate_approved', $2, $3, (profile_visibility <> 'private')
+             FROM students WHERE user_id = $1`,
+            [
+              cert.student_id,
+              `Earned a verified certificate: ${cert.title}`,
+              'Approved by faculty reviewer on Uniforge.',
+            ],
+          )
+          .catch(() => undefined);
+      }
+    }
   }
 
   async getSignedDownloadUrl(
@@ -419,6 +511,7 @@ export class CertificatesService {
       reviewer_id: string;
       reviewer_name: string;
       title: string;
+      issuing_organization: string;
       submission_type: 'certificate' | 'leetcode_screenshot';
       category: string;
       level: string;
@@ -433,7 +526,8 @@ export class CertificatesService {
       uploaded_at: string;
     }>(
       `SELECT c.id, c.student_id, s.full_name AS student_name, s.usn AS student_usn, s.proctor_id,
-              c.reviewer_id, rf.full_name AS reviewer_name, c.title, c.submission_type,
+              c.reviewer_id, rf.full_name AS reviewer_name, c.title,
+              COALESCE(c.issuing_organization, '') AS issuing_organization, c.submission_type,
               c.category, c.level, c.result, TO_CHAR(c.issue_date, 'YYYY-MM-DD') AS issue_date,
               c.academic_year, c.file_mime, c.file_size, c.status, c.reviewer_comment,
               c.review_time, c.uploaded_at
@@ -454,6 +548,7 @@ export class CertificatesService {
       reviewerId: r.reviewer_id,
       reviewerName: r.reviewer_name,
       title: r.title,
+      issuingOrganization: r.issuing_organization,
       submissionType: r.submission_type,
       category: r.category,
       level: r.level,

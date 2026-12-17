@@ -229,4 +229,140 @@ export class AnnouncementsService {
       createdAt: r.created_at,
     }));
   }
+
+  async getCollegeActivityFeed(
+    actor: AuthUser,
+    filter: 'all' | 'milestones' | 'announcements' = 'all',
+  ) {
+    const announcements = filter === 'milestones' ? [] : await this.listForUser(actor);
+
+    const eventsRes =
+      filter === 'announcements'
+        ? { rows: [] }
+        : await this.db.query<{
+            id: string;
+            student_id: string;
+            student_name: string;
+            student_usn: string;
+            branch: string;
+            event_type: string;
+            title: string;
+            description: string;
+            created_at: string;
+            likes_count: string;
+            liked_by_me: boolean;
+          }>(
+            `SELECT e.id, e.student_id, s.full_name AS student_name, s.usn AS student_usn,
+                    d.code AS branch, e.event_type, e.title, e.description, e.created_at,
+                    (SELECT COUNT(*)::text FROM activity_feed_likes l WHERE l.event_id = e.id) AS likes_count,
+                    EXISTS (
+                      SELECT 1 FROM activity_feed_likes l WHERE l.event_id = e.id AND l.user_id = $1
+                    ) AS liked_by_me
+             FROM activity_feed_events e
+             JOIN students s ON s.user_id = e.student_id
+             JOIN users u ON u.id = s.user_id
+             JOIN departments d ON d.id = s.department_id
+             WHERE u.status = 'active'
+               AND e.is_public = TRUE
+               AND COALESCE(s.profile_visibility, 'college') <> 'private'
+               AND NOT EXISTS (
+                 SELECT 1 FROM blocks b
+                 WHERE (b.blocker_id = $1 AND b.blocked_id = e.student_id)
+                    OR (b.blocker_id = e.student_id AND b.blocked_id = $1)
+               )
+             ORDER BY e.created_at DESC
+             LIMIT 40`,
+            [actor.userId],
+          );
+
+    const eventIds = eventsRes.rows.map((e) => e.id);
+    const commentsRes =
+      eventIds.length === 0
+        ? { rows: [] }
+        : await this.db.query<{
+            id: string;
+            event_id: string;
+            user_id: string;
+            author_name: string;
+            body: string;
+            created_at: string;
+          }>(
+            `SELECT c.id, c.event_id, c.user_id,
+                    COALESCE(s.full_name, f.full_name, u.email) AS author_name,
+                    c.body, c.created_at
+             FROM activity_feed_comments c
+             JOIN users u ON u.id = c.user_id
+             LEFT JOIN students s ON s.user_id = c.user_id
+             LEFT JOIN faculty f ON f.user_id = c.user_id
+             WHERE c.event_id = ANY($1::uuid[])
+             ORDER BY c.created_at ASC`,
+            [eventIds],
+          );
+
+    const commentsByEvent = new Map<
+      string,
+      Array<{ id: string; authorName: string; body: string; createdAt: string }>
+    >();
+    for (const c of commentsRes.rows) {
+      const list = commentsByEvent.get(c.event_id) ?? [];
+      list.push({
+        id: c.id,
+        authorName: c.author_name,
+        body: c.body,
+        createdAt: c.created_at,
+      });
+      commentsByEvent.set(c.event_id, list);
+    }
+
+    const milestones = eventsRes.rows.map((e) => ({
+      id: e.id,
+      kind: 'milestone' as const,
+      eventType: e.event_type,
+      studentId: e.student_id,
+      studentName: e.student_name,
+      studentUsn: e.student_usn,
+      branch: e.branch,
+      title: e.title,
+      body: e.description,
+      likesCount: Number(e.likes_count ?? 0),
+      likedByMe: Boolean(e.liked_by_me),
+      comments: commentsByEvent.get(e.id) ?? [],
+      createdAt: e.created_at,
+    }));
+
+    return { announcements, milestones };
+  }
+
+  async toggleFeedLike(eventId: string, userId: string): Promise<{ liked: boolean }> {
+    const exists = await this.db.query<{ event_id: string }>(
+      `SELECT event_id FROM activity_feed_likes WHERE event_id = $1 AND user_id = $2`,
+      [eventId, userId],
+    );
+    if (exists.rows[0]) {
+      await this.db.query(`DELETE FROM activity_feed_likes WHERE event_id = $1 AND user_id = $2`, [
+        eventId,
+        userId,
+      ]);
+      return { liked: false };
+    }
+    await this.db.query(
+      `INSERT INTO activity_feed_likes (event_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [eventId, userId],
+    );
+    return { liked: true };
+  }
+
+  async addFeedComment(eventId: string, userId: string, rawBody: string) {
+    const body = sanitizeAnnouncementText(rawBody);
+    if (!body) {
+      throw new UnprocessableEntityException('Comment cannot be empty');
+    }
+    const res = await this.db.query<{ id: string; created_at: string }>(
+      `INSERT INTO activity_feed_comments (event_id, user_id, body)
+       VALUES ($1, $2, $3)
+       RETURNING id, created_at`,
+      [eventId, userId, body.slice(0, 500)],
+    );
+    return { id: res.rows[0].id, body: body.slice(0, 500), createdAt: res.rows[0].created_at };
+  }
 }

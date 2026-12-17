@@ -3,50 +3,107 @@
 @tailwind utilities;
 
 :root {
-  --color-bg: #F8FAFC;
+  --color-bg: #F3F1FF;
   --color-card: #FFFFFF;
-  --color-border: #E2E8F0;
-  --color-text: #0F172A;
+  --color-surface-subtle: #F8F7FF;
+  --color-border: #E5E7F2;
+  --color-text: #211B50;
   --color-text-muted: #64748B;
 
-  --color-primary: #4F46E5;
-  --color-primary-hover: #4338CA;
-  --color-primary-tint: #EEF2FF;
-  --color-accent-teal: #14B8A6;
+  --color-navy: #211B50;
+  --color-navy-deep: #17123B;
+  --color-primary: #4935D5;
+  --color-primary-hover: #3B28B8;
+  --color-primary-tint: #ECE9FE;
+  --color-soft-purple: #8174F5;
+  --color-accent-teal: #16A879;
 
-  --color-easy: #14B8A6;
+  --color-easy: #16A879;
   --color-medium: #F59E0B;
   --color-hard: #F43F5E;
   --color-streak: #F97316;
-  --color-coin: #F97316;
-  --color-approved: #22C55E;
+  --color-coin: #FFC83D;
+  --color-gold: #FFC83D;
+  --color-approved: #16A879;
   --color-rejected: #F43F5E;
+
+  --color-heat-0: #ECE9FE;
+  --color-heat-1: #C7BFFD;
+  --color-heat-2: #A295FA;
+  --color-heat-3: #8174F5;
+  --color-heat-4: #4935D5;
+
+  --shadow-card: 0 1px 3px rgba(33, 27, 80, 0.06), 0 4px 14px rgba(73, 53, 213, 0.05);
+  --shadow-card-hover: 0 6px 20px rgba(73, 53, 213, 0.12);
 }
 
-/* Phase 4 Dark Mode: second CSS variable set without redesign */
+/* Dark Mode: Deep Navy surfaces preserving contrast & semantic tokens */
 [data-theme='dark'] {
-  --color-bg: #0B1120;
-  --color-card: #111827;
-  --color-border: #1E293B;
-  --color-text: #F8FAFC;
-  --color-text-muted: #94A3B8;
+  --color-bg: #0F0C29;
+  --color-card: #18133E;
+  --color-surface-subtle: #211B50;
+  --color-border: #2E2768;
+  --color-text: #F4F2FF;
+  --color-text-muted: #A6A2CC;
 
-  --color-primary: #6366F1;
-  --color-primary-hover: #818CF8;
-  --color-primary-tint: #1E1B4B;
-  --color-accent-teal: #14B8A6;
+  --color-navy: #211B50;
+  --color-navy-deep: #140F36;
+  --color-primary: #8174F5;
+  --color-primary-hover: #9B90FA;
+  --color-primary-tint: #28215E;
+  --color-soft-purple: #A59BF9;
+  --color-accent-teal: #16A879;
 
-  --color-easy: #14B8A6;
+  --color-easy: #16A879;
   --color-medium: #F59E0B;
-  --color-hard: #F43F5E;
-  --color-streak: #F97316;
-  --color-coin: #F97316;
-  --color-approved: #22C55E;
-  --color-rejected: #F43F5E;
+  --color-hard: #FB7185;
+  --color-streak: #FB923C;
+  --color-coin: #FFC83D;
+  --color-gold: #FFC83D;
+  --color-approved: #16A879;
+  --color-rejected: #FB7185;
+
+  --color-heat-0: #241E54;
+  --color-heat-1: #3E338E;
+  --color-heat-2: #5849C4;
+  --color-heat-3: #8174F5;
+  --color-heat-4: #B4ACFC;
+
+  --shadow-card: 0 2px 8px rgba(5, 3, 20, 0.35);
+  --shadow-card-hover: 0 8px 24px rgba(5, 3, 20, 0.5);
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
   background-color: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-inter), system-ui, sans-serif;
+}
+
+.uniforge-card {
+  background-color: var(--color-card);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  transition: box-shadow 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+}
+
+.uniforge-card-interactive:hover {
+  box-shadow: var(--shadow-card-hover);
+  border-color: var(--color-soft-purple);
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 3.4s ease-in-out infinite;
 }

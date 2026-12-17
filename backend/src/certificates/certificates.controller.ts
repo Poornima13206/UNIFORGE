@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -84,6 +85,14 @@ export class CertificatesController {
   async withdraw(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
     await this.certificatesService.withdrawCertificate(id, user.userId);
     return { message: 'Certificate withdrawn' };
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('student')
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.certificatesService.deleteOwnCertificate(id, user.userId);
+    return { message: 'Certificate deleted' };
   }
 
   @Post(':id/review')

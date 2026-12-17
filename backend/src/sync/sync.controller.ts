@@ -65,6 +65,22 @@ export class SyncController {
     return this.syncService.getGitHubConnectUrl(user.userId);
   }
 
+  @Post('github/username')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('student')
+  @HttpCode(HttpStatus.OK)
+  connectGitHubUsername(@CurrentUser() user: AuthUser, @Body() dto: StartLeetCodeDto) {
+    return this.syncService.connectGitHubByUsername(user.userId, dto.username);
+  }
+
+  @Post('github/sync')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('student')
+  @HttpCode(HttpStatus.OK)
+  syncGitHub(@CurrentUser() user: AuthUser) {
+    return this.syncService.syncStudentGitHub(user.userId);
+  }
+
   @Get('github/callback')
   async githubCallback(
     @Query('code') code: string | undefined,

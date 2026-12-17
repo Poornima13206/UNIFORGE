@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { AnnouncementsController } from './announcements.controller';
+import { AnnouncementsController, FeedController } from './announcements.controller';
 import { AnnouncementsService } from './announcements.service';
 
 @Module({
-  controllers: [AnnouncementsController],
+  controllers: [AnnouncementsController, FeedController],
   providers: [AnnouncementsService],
   exports: [AnnouncementsService],
 })

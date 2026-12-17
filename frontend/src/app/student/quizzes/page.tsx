@@ -1,11 +1,46 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpenCheck,
+  CheckCircle2,
+  Clock,
+  Compass,
+  ExternalLink,
+  HelpCircle,
+  Play,
+  Send,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
+import {
+  EmptyState,
+  ErrorBanner,
+  LoadingSkeleton,
+  PageHeader,
+  SectionCard,
+  StatusBadge,
+} from '@/components/ui/UniforgeUI';
 import { ApiError, apiFetch } from '@/lib/api';
 
+type QuizSubject = 'OS' | 'DBMS' | 'CN' | 'OOP' | 'aptitude' | 'Java' | 'Python' | 'DSA';
+
+const SUBJECT_META: Array<{ id: QuizSubject; label: string; desc: string }> = [
+  { id: 'OS', label: 'Operating Systems', desc: 'Scheduling, deadlocks, virtual memory & sync' },
+  { id: 'DBMS', label: 'DBMS', desc: 'Normalization, ACID, B+ trees & SQL' },
+  { id: 'CN', label: 'Computer Networks', desc: 'TCP flow control, CIDR, DNS & HTTP' },
+  { id: 'OOP', label: 'Object-Oriented Prog.', desc: 'SOLID, polymorphism, encapsulation & patterns' },
+  { id: 'aptitude', label: 'Aptitude', desc: 'Quantitative, probability, percentages & work' },
+  { id: 'Java', label: 'Java', desc: 'JVM metaspace, collections, volatile & streams' },
+  { id: 'Python', label: 'Python', desc: 'Sets, immutability, generators & GIL' },
+  { id: 'DSA', label: 'Data Structures & Algos', desc: 'Binary search, Dijkstra, DP & BSTs' },
+];
+
 interface TopicOption {
-  subject: 'OS' | 'DBMS' | 'CN' | 'OOP' | 'aptitude';
+  subject: QuizSubject;
   topic: string;
   questionCount: number;
 }
@@ -14,6 +49,7 @@ interface ActiveAttempt {
   attemptId: string;
   subject: string;
   mode: 'practice' | 'timed_test';
+  isSamplePracticeMaterial?: boolean;
   expiresAt: string | null;
   questions: Array<{
     id: string;
@@ -27,10 +63,16 @@ interface ActiveAttempt {
 
 interface QuizResult {
   attemptId: string;
+  subject: string;
   expired: boolean;
   score: number;
+  incorrectCount: number;
+  unansweredCount: number;
   totalQuestions: number;
+  accuracyPercent: number;
+  timeTakenSeconds: number;
   pointsAwarded: number;
+  topicPerformance: Array<{ topic: string; correct: number; total: number; accuracyPercent: number }>;
   review: Array<{
     questionId: string;
     topic: string;
@@ -55,27 +97,46 @@ interface WeakTopicsData {
   }>;
 }
 
+interface AttemptHistory {
+  id: string;
+  subject: string;
+  mode: string;
+  score: number | null;
+  total_questions: number;
+  time_taken_seconds: number | null;
+  submitted_at: string | null;
+}
+
 export default function StudentQuizzesPage() {
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [weakData, setWeakData] = useState<WeakTopicsData | null>(null);
-  const [subject, setSubject] = useState<'OS' | 'DBMS' | 'CN' | 'OOP' | 'aptitude'>('OS');
+  const [attempts, setAttempts] = useState<AttemptHistory[]>([]);
+  const [subject, setSubject] = useState<QuizSubject>('OS');
   const [mode, setMode] = useState<'practice' | 'timed_test'>('practice');
   const [active, setActive] = useState<ActiveAttempt | null>(null);
+  const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [result, setResult] = useState<QuizResult | null>(null);
+  const [startedMs, setStartedMs] = useState<number>(Date.now());
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadInitial = useCallback(async () => {
+    setLoading(true);
     try {
-      const [tRes, wRes] = await Promise.all([
+      const [tRes, wRes, aRes] = await Promise.all([
         apiFetch<TopicOption[]>('/quiz/topics'),
         apiFetch<WeakTopicsData>('/weak-topics/me'),
+        apiFetch<AttemptHistory[]>('/quiz/attempts/me'),
       ]);
       setTopics(tRes);
       setWeakData(wRes);
+      setAttempts(aRes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load quizzes');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -88,25 +149,36 @@ export default function StudentQuizzesPage() {
       setSecondsLeft(null);
       return;
     }
-    const timer = window.setInterval(() => {
+    const updateTimer = () => {
       const diff = Math.max(
         0,
         Math.floor((new Date(active.expiresAt!).getTime() - Date.now()) / 1000),
       );
       setSecondsLeft(diff);
-    }, 1000);
+    };
+    updateTimer();
+    const timer = window.setInterval(updateTimer, 1000);
     return () => window.clearInterval(timer);
   }, [active]);
 
-  const onStart = async () => {
+  const onStart = async (chosenSubject?: QuizSubject) => {
+    const targetSubject = chosenSubject ?? subject;
+    if (chosenSubject) setSubject(chosenSubject);
     setError(null);
     setResult(null);
     setAnswers({});
+    setCurrentIdx(0);
     try {
       const res = await apiFetch<ActiveAttempt>('/quiz/attempts/start', {
         method: 'POST',
-        body: JSON.stringify({ subject, mode, count: 4, durationMinutes: 5 }),
+        body: JSON.stringify({
+          subject: targetSubject,
+          mode,
+          count: 4,
+          durationMinutes: 5,
+        }),
       });
+      setStartedMs(Date.now());
       setActive(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not start quiz');
@@ -116,10 +188,11 @@ export default function StudentQuizzesPage() {
   const onSubmit = async () => {
     if (!active) return;
     setError(null);
+    const timeTakenSeconds = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     try {
       const res = await apiFetch<QuizResult>(`/quiz/attempts/${active.attemptId}/submit`, {
         method: 'POST',
-        body: JSON.stringify({ answers }),
+        body: JSON.stringify({ answers, timeTakenSeconds }),
       });
       setResult(res);
       setActive(null);
@@ -129,185 +202,429 @@ export default function StudentQuizzesPage() {
     }
   };
 
+  const currentQuestion = active?.questions[currentIdx];
+  const answeredCount = active
+    ? active.questions.filter((q) => answers[q.id] !== undefined).length
+    : 0;
+
   return (
     <ProtectedRoute allowedRoles={['student']}>
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-semibold text-ink">
-            Core Subject Quizzes & Weak-Topic Detection
-          </h1>
-          <p className="mt-1 text-sm text-muted">
-            Practice OS, DBMS, CN, OOP, and Aptitude with timed tests and adaptive suggestions.
-          </p>
-        </div>
+        <PageHeader
+          badge="SAMPLE PRACTICE MATERIAL · ALL 8 SUBJECTS"
+          title="Core Subject Quizzes & Weak-Topic Detection"
+          subtitle="Practice OS, DBMS, CN, OOP, Aptitude, Java, Python, and DSA with interactive navigation, countdown timers, and adaptive roadmap suggestions."
+          icon={<BookOpenCheck className="h-6 w-6 text-white" />}
+        />
 
-        {error && (
-          <div
-            role="alert"
-            className="rounded-lg border border-status-rejected bg-card px-4 py-3 text-sm text-status-rejected"
-          >
-            {error}
-          </div>
+        {error && <ErrorBanner message={error} onRetry={() => void loadInitial()} />}
+
+        {loading && <LoadingSkeleton rows={2} />}
+
+        {/* Subject Grid & Mode Config */}
+        {!loading && !active && (
+          <SectionCard>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
+              <div>
+                <h2 className="text-base font-bold text-ink">Choose Subject & Mode</h2>
+                <p className="text-xs text-muted">
+                  Sample practice questions across 8 engineering subjects ({topics.length} topic banks loaded).
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl border border-border bg-subtle p-1">
+                <button
+                  type="button"
+                  onClick={() => setMode('practice')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    mode === 'practice' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Practice Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('timed_test')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    mode === 'timed_test' ? 'bg-primary text-white' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Timed Test (5 min)
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {SUBJECT_META.map((s) => {
+                const selected = subject === s.id;
+                const count = topics
+                  .filter((t) => t.subject === s.id)
+                  .reduce((acc, t) => acc + t.questionCount, 0);
+                return (
+                  <div
+                    key={s.id}
+                    onClick={() => setSubject(s.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') setSubject(s.id);
+                    }}
+                    className={`cursor-pointer rounded-xl border p-4 transition ${
+                      selected
+                        ? 'border-primary bg-primary-tint shadow-card'
+                        : 'border-border bg-subtle hover:border-primary-soft'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-primary">{s.id}</span>
+                      <StatusBadge tone="neutral">{count} Qs</StatusBadge>
+                    </div>
+                    <p className="mt-2 text-sm font-bold text-ink">{s.label}</p>
+                    <p className="mt-1 text-xs text-muted">{s.desc}</p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+              <span className="text-xs text-muted">
+                Selected: <strong className="text-ink">{subject}</strong> ·{' '}
+                {mode === 'timed_test' ? 'Timed Test (5 min server-enforced)' : 'Practice Mode'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onStart()}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-primary to-primary-soft px-5 py-2.5 text-xs font-semibold text-white shadow-card hover:opacity-95"
+              >
+                <Play className="h-4 w-4" />
+                Start {subject} Quiz
+              </button>
+            </div>
+          </SectionCard>
         )}
 
-        <section className="rounded-xl border border-border bg-card p-6 space-y-4">
-          <div className="flex flex-wrap items-end gap-4">
-            <div>
-              <label htmlFor="quiz-subject" className="block text-xs font-medium text-muted">
-                Subject
-              </label>
-              <select
-                id="quiz-subject"
-                value={subject}
-                onChange={(e) =>
-                  setSubject(e.target.value as 'OS' | 'DBMS' | 'CN' | 'OOP' | 'aptitude')
-                }
-                className="mt-1 rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink"
-              >
-                <option value="OS">Operating Systems (OS)</option>
-                <option value="DBMS">DBMS</option>
-                <option value="CN">Computer Networks (CN)</option>
-                <option value="OOP">OOP</option>
-                <option value="aptitude">Aptitude</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="quiz-mode" className="block text-xs font-medium text-muted">
-                Mode
-              </label>
-              <select
-                id="quiz-mode"
-                value={mode}
-                onChange={(e) => setMode(e.target.value as 'practice' | 'timed_test')}
-                className="mt-1 rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink"
-              >
-                <option value="practice">Practice MCQs</option>
-                <option value="timed_test">Timed Test (5 min)</option>
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void onStart()}
-              className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-card hover:bg-primary-hover"
-            >
-              Start Quiz
-            </button>
-          </div>
-
-          <p className="font-mono text-xs text-muted">
-            Available topic banks: {topics.length} topic groups loaded
-          </p>
-        </section>
-
-        {active && (
-          <section className="rounded-xl border border-primary bg-card p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-ink">
-                Active {active.subject} {active.mode === 'timed_test' ? 'Timed Test' : 'Practice'}
-              </h2>
+        {/* Active Quiz Runner */}
+        {active && currentQuestion && (
+          <SectionCard className="border-primary/40">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge tone="info">
+                    {active.subject} · {active.mode === 'timed_test' ? 'Timed Test' : 'Practice'}
+                  </StatusBadge>
+                  <StatusBadge tone="neutral">Sample Practice Material</StatusBadge>
+                </div>
+                <p className="mt-1.5 font-mono text-xs text-muted">
+                  Question {currentIdx + 1} of {active.questions.length} · {answeredCount} answered
+                </p>
+              </div>
               {secondsLeft !== null && (
-                <span className="font-mono text-sm font-semibold text-status-streak">
-                  Time Left: {Math.floor(secondsLeft / 60)}:
-                  {String(secondsLeft % 60).padStart(2, '0')}
-                </span>
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-status-streak/40 bg-status-streak/10 px-3 py-1.5 font-mono text-sm font-bold text-status-streak">
+                  <Clock className="h-4 w-4" />
+                  {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+                </div>
               )}
             </div>
 
-            <div className="space-y-4">
-              {active.questions.map((q, idx) => (
-                <div key={q.id} className="rounded-lg border border-border bg-canvas p-4 space-y-2">
-                  <p className="text-sm font-medium text-ink">
-                    {idx + 1}. {q.questionText}
-                  </p>
-                  <div className="space-y-1.5">
-                    {q.options.map((opt, optIdx) => (
-                      <label key={optIdx} className="flex items-center gap-2 text-sm text-muted">
-                        <input
-                          type="radio"
-                          name={`q-${q.id}`}
-                          checked={answers[q.id] === optIdx}
-                          onChange={() => setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))}
-                        />
-                        {opt}
-                      </label>
-                    ))}
+            {/* Progress Bar */}
+            <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-primary-tint">
+              <div
+                className="h-full rounded-full bg-primary transition-all"
+                style={{
+                  width: `${Math.round(((currentIdx + 1) / active.questions.length) * 100)}%`,
+                }}
+              />
+            </div>
+
+            {/* Question Navigator Pills */}
+            <div className="mt-4 flex flex-wrap gap-2">
+              {active.questions.map((q, idx) => {
+                const isAnswered = answers[q.id] !== undefined;
+                const isCurrent = idx === currentIdx;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => setCurrentIdx(idx)}
+                    className={`h-8 w-8 rounded-lg font-mono text-xs font-semibold transition ${
+                      isCurrent
+                        ? 'bg-primary text-white shadow-card'
+                        : isAnswered
+                          ? 'border border-accent-emerald/40 bg-accent-emerald/15 text-accent-emerald'
+                          : 'border border-border bg-subtle text-muted hover:border-primary'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Question Card */}
+            <div className="mt-5 rounded-xl border border-border bg-subtle p-5">
+              <div className="flex items-center justify-between text-xs text-muted">
+                <span className="font-mono">{currentQuestion.topic}</span>
+                <StatusBadge tone="neutral">{currentQuestion.difficulty}</StatusBadge>
+              </div>
+              <p className="mt-2 text-base font-semibold text-ink">
+                {currentIdx + 1}. {currentQuestion.questionText}
+              </p>
+
+              <div className="mt-4 space-y-2.5">
+                {currentQuestion.options.map((opt, optIdx) => {
+                  const checked = answers[currentQuestion.id] === optIdx;
+                  return (
+                    <label
+                      key={optIdx}
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-sm transition ${
+                        checked
+                          ? 'border-primary bg-primary-tint font-medium text-ink'
+                          : 'border-border bg-card text-muted hover:border-primary-soft'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name={`q-${currentQuestion.id}`}
+                        checked={checked}
+                        onChange={() =>
+                          setAnswers((prev) => ({ ...prev, [currentQuestion.id]: optIdx }))
+                        }
+                        className="accent-primary"
+                      />
+                      <span>{opt}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Next / Prev / Submit Controls */}
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={currentIdx === 0}
+                onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-subtle px-4 py-2 text-xs font-semibold text-ink disabled:opacity-40"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Previous
+              </button>
+
+              <div className="flex items-center gap-2">
+                {currentIdx < active.questions.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCurrentIdx((i) => Math.min(active.questions.length - 1, i + 1))
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-primary bg-primary-tint px-4 py-2 text-xs font-semibold text-primary"
+                  >
+                    Next
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void onSubmit()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent-emerald px-5 py-2 text-xs font-semibold text-white shadow-card hover:opacity-95"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Submit Quiz
+                </button>
+              </div>
+            </div>
+          </SectionCard>
+        )}
+
+        {/* Quiz Results */}
+        {result && (
+          <SectionCard className="border-accent-emerald/40 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <StatusBadge tone={result.accuracyPercent >= 60 ? 'approved' : 'pending'}>
+                  {result.subject} Result {result.expired ? '· Timer Expired' : ''}
+                </StatusBadge>
+                <h2 className="mt-2 text-xl font-bold text-ink">
+                  Score: {result.score} / {result.totalQuestions} ({result.accuracyPercent}% Accuracy)
+                </h2>
+              </div>
+              <span className="rounded-xl bg-primary-tint px-3.5 py-2 font-mono text-xs font-bold text-primary">
+                +{result.pointsAwarded} Quiz Pts · +10 Coins
+              </span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Total Questions</p>
+                <p className="mt-1 font-mono text-lg font-bold text-ink">{result.totalQuestions}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Correct</p>
+                <p className="mt-1 font-mono text-lg font-bold text-accent-emerald">{result.score}</p>
+              </div>
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Incorrect</p>
+                <p className="mt-1 font-mono text-lg font-bold text-status-rejected">
+                  {result.incorrectCount}
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Unanswered</p>
+                <p className="mt-1 font-mono text-lg font-bold text-status-medium">
+                  {result.unansweredCount}
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Accuracy</p>
+                <p className="mt-1 font-mono text-lg font-bold text-primary">
+                  {result.accuracyPercent}%
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-subtle p-3">
+                <p className="text-[11px] text-muted">Time Taken</p>
+                <p className="mt-1 font-mono text-lg font-bold text-ink">
+                  {result.timeTakenSeconds}s
+                </p>
+              </div>
+            </div>
+
+            {/* Topic-wise performance */}
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-ink">Topic-Wise Performance</h3>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {result.topicPerformance.map((tp) => (
+                  <div
+                    key={tp.topic}
+                    className="flex items-center justify-between rounded-xl border border-border bg-subtle px-3.5 py-2 text-xs"
+                  >
+                    <span className="font-medium text-ink">{tp.topic}</span>
+                    <span className="font-mono font-semibold text-primary">
+                      {tp.correct}/{tp.total} ({tp.accuracyPercent}%)
+                    </span>
                   </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Detailed Answer Review */}
+            <div className="space-y-2.5">
+              <h3 className="text-sm font-bold text-ink">Answer Review</h3>
+              {result.review.map((r) => (
+                <div key={r.questionId} className="rounded-xl border border-border bg-subtle p-4 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-semibold text-ink">{r.questionText}</p>
+                    {r.isCorrect ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-accent-emerald" />
+                    ) : r.selectedIndex === null ? (
+                      <HelpCircle className="h-4 w-4 shrink-0 text-status-medium" />
+                    ) : (
+                      <XCircle className="h-4 w-4 shrink-0 text-status-rejected" />
+                    )}
+                  </div>
+                  <p className="mt-1.5 font-medium text-muted">
+                    Correct Answer:{' '}
+                    <span className="text-accent-emerald">{r.options[r.correctIndex]}</span>
+                  </p>
+                  {r.explanation && <p className="mt-1 text-muted">{r.explanation}</p>}
                 </div>
               ))}
             </div>
-
-            <button
-              type="button"
-              onClick={() => void onSubmit()}
-              className="rounded-lg bg-primary px-5 py-2 text-sm font-medium text-card"
-            >
-              Submit Answers
-            </button>
-          </section>
+          </SectionCard>
         )}
 
-        {result && (
-          <section className="rounded-xl border border-border bg-card p-6 space-y-3">
-            <h2 className="text-lg font-semibold text-ink">
-              Score: {result.score} / {result.totalQuestions} (+{result.pointsAwarded} pts)
-              {result.expired ? ' (Timer Expired)' : ''}
-            </h2>
-            {result.review.map((r) => (
-              <div key={r.questionId} className="rounded border border-border bg-canvas p-3 text-xs">
-                <p className="font-medium text-ink">{r.questionText}</p>
-                <p className={r.isCorrect ? 'mt-1 text-status-approved' : 'mt-1 text-status-rejected'}>
-                  {r.isCorrect ? 'Correct' : `Incorrect — Correct: ${r.options[r.correctIndex]}`}
-                </p>
-                {r.explanation && <p className="mt-1 text-muted">{r.explanation}</p>}
-              </div>
-            ))}
-          </section>
-        )}
-
-        {weakData && (
+        {/* Weak Topics & Adaptive Roadmap + Attempt History */}
+        {!loading && weakData && (
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-xl border border-border bg-card p-6">
-              <h2 className="text-lg font-semibold text-ink">Detected Weak Topics</h2>
+            <SectionCard>
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-5 w-5 text-status-rejected" />
+                <h2 className="text-base font-bold text-ink">Detected Weak Topics</h2>
+              </div>
               {weakData.weakTopics.length === 0 ? (
-                <p className="mt-2 text-sm text-muted">No weak topics detected yet.</p>
+                <div className="mt-4">
+                  <EmptyState
+                    title="No weak topics detected yet"
+                    description="Complete quizzes or roadmap modules to identify topics below 50% mastery."
+                  />
+                </div>
               ) : (
-                <div className="mt-3 space-y-2 text-xs">
+                <div className="mt-4 space-y-2 text-xs">
                   {weakData.weakTopics.map((w) => (
                     <div
                       key={`${w.source}-${w.topic}`}
-                      className="flex items-center justify-between rounded border border-border bg-canvas px-3 py-2"
+                      className="flex items-center justify-between rounded-xl border border-border bg-subtle px-3.5 py-2.5"
                     >
-                      <span className="text-ink">
+                      <span className="font-medium text-ink">
                         [{w.subjectOrTrack}] {w.topic}
                       </span>
-                      <span className="font-mono text-status-rejected">{w.scorePercent}%</span>
+                      <span className="font-mono font-bold text-status-rejected">
+                        {w.scorePercent}%
+                      </span>
                     </div>
                   ))}
                 </div>
               )}
-            </section>
+            </SectionCard>
 
-            <section className="rounded-xl border border-border bg-card p-6">
-              <h2 className="text-lg font-semibold text-ink">Adaptive Roadmap Suggestions</h2>
-              <div className="mt-3 space-y-2 text-xs">
-                {weakData.adaptiveSuggestions.map((s) => (
-                  <div key={s.id} className="rounded border border-border bg-canvas p-3">
+            <SectionCard>
+              <div className="flex items-center gap-2">
+                <Compass className="h-5 w-5 text-primary" />
+                <h2 className="text-base font-bold text-ink">Adaptive Roadmap Suggestions</h2>
+              </div>
+              <div className="mt-4 space-y-2.5 text-xs">
+                {weakData.adaptiveSuggestions.slice(0, 5).map((s) => (
+                  <div key={s.id} className="rounded-xl border border-border bg-subtle p-3">
                     <a
                       href={s.link}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-medium text-primary"
+                      className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
                     >
                       {s.problemTitle} ({s.difficulty})
+                      <ExternalLink className="h-3 w-3" />
                     </a>
                     <p className="mt-0.5 text-muted">{s.highlightedReason}</p>
                   </div>
                 ))}
               </div>
-            </section>
+            </SectionCard>
           </div>
+        )}
+
+        {/* Recent Quiz Attempts */}
+        {!loading && attempts.length > 0 && (
+          <SectionCard>
+            <h2 className="text-base font-bold text-ink">Saved Quiz History</h2>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted">
+                    <th className="py-2 pr-4">Subject</th>
+                    <th className="py-2 pr-4">Mode</th>
+                    <th className="py-2 pr-4">Score</th>
+                    <th className="py-2 pr-4">Time</th>
+                    <th className="py-2 text-right">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {attempts.slice(0, 8).map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2 pr-4 font-semibold text-ink">{a.subject}</td>
+                      <td className="py-2 pr-4 font-mono text-muted">{a.mode}</td>
+                      <td className="py-2 pr-4 font-mono font-semibold text-primary">
+                        {a.score !== null ? `${a.score}/${a.total_questions}` : 'In Progress'}
+                      </td>
+                      <td className="py-2 pr-4 font-mono text-muted">
+                        {a.time_taken_seconds ? `${a.time_taken_seconds}s` : '—'}
+                      </td>
+                      <td className="py-2 text-right font-mono text-muted">
+                        {a.submitted_at ? new Date(a.submitted_at).toLocaleDateString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
         )}
       </div>
     </ProtectedRoute>

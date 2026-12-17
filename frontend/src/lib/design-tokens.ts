@@ -7,13 +7,13 @@ export interface DesignTokenItem {
 
 export const DESIGN_TOKENS: DesignTokenItem[] = [
   {
-    name: 'Background',
+    name: 'Lavender Background',
     cssVar: '--color-bg',
     usage: 'Page canvas',
     swatchClass: 'bg-canvas border border-border',
   },
   {
-    name: 'Card',
+    name: 'Card White',
     cssVar: '--color-card',
     usage: 'Surface & cards',
     swatchClass: 'bg-card border border-border',
@@ -25,28 +25,28 @@ export const DESIGN_TOKENS: DesignTokenItem[] = [
     swatchClass: 'bg-border',
   },
   {
-    name: 'Main Text',
+    name: 'Deep Navy Text',
     cssVar: '--color-text',
     usage: 'Primary headings & body',
     swatchClass: 'bg-ink',
   },
   {
-    name: 'Muted Text',
+    name: 'Secondary Text',
     cssVar: '--color-text-muted',
     usage: 'Secondary labels',
     swatchClass: 'bg-muted',
   },
   {
-    name: 'Primary Indigo',
+    name: 'Royal Indigo',
     cssVar: '--color-primary',
     usage: 'Primary actions & active nav',
     swatchClass: 'bg-primary',
   },
   {
-    name: 'Primary Hover',
-    cssVar: '--color-primary-hover',
-    usage: 'Button & link hover state',
-    swatchClass: 'bg-primary-hover',
+    name: 'Soft Purple',
+    cssVar: '--color-soft-purple',
+    usage: 'Accents, gradients & hover',
+    swatchClass: 'bg-primary-soft',
   },
   {
     name: 'Primary Tint',
@@ -55,25 +55,25 @@ export const DESIGN_TOKENS: DesignTokenItem[] = [
     swatchClass: 'bg-primary-tint border border-border',
   },
   {
-    name: 'Accent Teal / Easy',
+    name: 'Emerald Green / Easy',
     cssVar: '--color-accent-teal',
-    usage: 'Accent & easy problems',
-    swatchClass: 'bg-accent-teal',
+    usage: 'Verified, approved & easy',
+    swatchClass: 'bg-accent-emerald',
   },
   {
-    name: 'Medium Amber',
+    name: 'Amber / Medium',
     cssVar: '--color-medium',
-    usage: 'Medium problems',
+    usage: 'Medium problems & coins',
     swatchClass: 'bg-status-medium',
   },
   {
-    name: 'Streak & Coin Orange',
+    name: 'Streak Flame',
     cssVar: '--color-streak',
-    usage: 'Streaks & coin counters',
+    usage: 'Streaks & milestones',
     swatchClass: 'bg-status-streak',
   },
   {
-    name: 'Approved Green',
+    name: 'Approved Emerald',
     cssVar: '--color-approved',
     usage: 'Approved certificates',
     swatchClass: 'bg-status-approved',
@@ -81,7 +81,7 @@ export const DESIGN_TOKENS: DesignTokenItem[] = [
   {
     name: 'Rejected / Hard Rose',
     cssVar: '--color-rejected',
-    usage: 'Rejected certificates & hard problems',
+    usage: 'Rejected & hard problems',
     swatchClass: 'bg-status-rejected',
   },
 ];

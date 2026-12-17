@@ -1,7 +1,7 @@
 /**
- * Repeatable Phase 3 seed script:
- * - 10 starter characters (common 100, rare 300, epic 600, legendary 1000; placeholder artwork)
- * - 6 starter badges
+ * Repeatable Uniforge Rewards seed script:
+ * - 5 curated characters aligned with the Character Store reference (Byte .. Cyber Guardian)
+ * - 6 core achievement badges + milestone badges
  */
 const path = require('node:path');
 
@@ -16,59 +16,133 @@ function loadDep(name) {
 loadDep('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const { Pool } = loadDep('pg');
 
+const UNIFORGE_CHARACTERS = [
+  {
+    name: 'Byte',
+    rarity: 'common',
+    price: 0,
+    minLevel: 1,
+    assetKey: 'byte',
+    description: 'The Beginner — Energetic starter coder building daily habits and fundamentals.',
+  },
+  {
+    name: 'Code Ninja',
+    rarity: 'rare',
+    price: 200,
+    minLevel: 1,
+    assetKey: 'code-ninja',
+    description: 'Stealthy problem solver slicing cleanly through arrays, strings, and algorithms.',
+  },
+  {
+    name: 'Astro Coder',
+    rarity: 'epic',
+    price: 400,
+    minLevel: 1,
+    assetKey: 'astro-coder',
+    description: 'Cosmic explorer conquering graphs, shortest paths, and dynamic trees.',
+  },
+  {
+    name: 'Tech Wizard',
+    rarity: 'epic',
+    price: 700,
+    minLevel: 1,
+    assetKey: 'tech-wizard',
+    description: 'Arcane specialist mastering dynamic programming, system architecture, and optimization.',
+  },
+  {
+    name: 'Cyber Guardian',
+    rarity: 'legendary',
+    price: 1000,
+    minLevel: 1,
+    assetKey: 'cyber-guardian',
+    description: 'Elite campus sentinel representing full-stack mastery, research, and hackathon leadership.',
+  },
+];
+
+const UNIFORGE_BADGES = [
+  {
+    code: 'FIRST_COMMIT',
+    name: 'First Commit',
+    description: 'Recorded your first commit on a synced GitHub profile',
+    criteriaType: 'github_commits',
+    threshold: 1,
+  },
+  {
+    code: 'DSA_CHAMPION',
+    name: 'DSA Champion',
+    description: 'Completed 10 or more DSA roadmap items',
+    criteriaType: 'roadmap_completed',
+    threshold: 10,
+  },
+  {
+    code: 'STREAK_7',
+    name: '7-Day Streak',
+    description: 'Maintained a 7-day coding streak in IST',
+    criteriaType: 'longest_streak',
+    threshold: 7,
+  },
+  {
+    code: 'QUIZ_MASTER',
+    name: 'Quiz Master',
+    description: 'Scored 80%+ on a quiz or completed 3+ core CS quizzes',
+    criteriaType: 'quiz_mastery',
+    threshold: 1,
+  },
+  {
+    code: 'PROJECT_BUILDER',
+    name: 'Project Builder',
+    description: 'Completed an approved project or portfolio build',
+    criteriaType: 'projects_completed',
+    threshold: 1,
+  },
+  {
+    code: 'HACKATHON_EXPLORER',
+    name: 'Hackathon Explorer',
+    description: 'Earned an approved or recorded hackathon participation',
+    criteriaType: 'hackathons_participated',
+    threshold: 1,
+  },
+];
+
 async function seedPhase3() {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
 
   const pool = new Pool({ connectionString: databaseUrl });
 
-  const characters = [
-    { name: 'Syntax Fox', rarity: 'common', price: 100, assetKey: 'placeholder-fox' },
-    { name: 'Loop Owl', rarity: 'common', price: 100, assetKey: 'placeholder-owl' },
-    { name: 'Bitwise Cat', rarity: 'common', price: 100, assetKey: 'placeholder-cat' },
-    { name: 'Stack Panda', rarity: 'rare', price: 300, assetKey: 'placeholder-panda' },
-    { name: 'Graph Falcon', rarity: 'rare', price: 300, assetKey: 'placeholder-falcon' },
-    { name: 'Binary Badger', rarity: 'rare', price: 300, assetKey: 'placeholder-badger' },
-    { name: 'Heap Wolf', rarity: 'epic', price: 600, assetKey: 'placeholder-wolf' },
-    { name: 'Dynamic Stag', rarity: 'epic', price: 600, assetKey: 'placeholder-stag' },
-    { name: 'Kernel Phoenix', rarity: 'legendary', price: 1000, assetKey: 'placeholder-phoenix' },
-    { name: 'Lambda Dragon', rarity: 'legendary', price: 1000, assetKey: 'placeholder-dragon' },
-  ];
-
-  const badges = [
-    { code: 'FIRST_SOLVE', name: 'First Blood', description: 'Solved your first coding problem', criteriaType: 'total_solved', threshold: 1 },
-    { code: 'STREAK_7', name: 'Week Warrior', description: 'Maintained a 7-day coding streak', criteriaType: 'longest_streak', threshold: 7 },
-    { code: 'STREAK_30', name: 'Monthly Ironman', description: 'Maintained a 30-day coding streak', criteriaType: 'longest_streak', threshold: 30 },
-    { code: 'SOLVER_50', name: 'Half Century', description: 'Solved 50 coding problems', criteriaType: 'total_solved', threshold: 50 },
-    { code: 'ROADMAP_10', name: 'Pathfinder', description: 'Completed 10 DSA roadmap items', criteriaType: 'roadmap_completed', threshold: 10 },
-    { code: 'VERIFIED_CERT', name: 'Verified Achiever', description: 'Earned an approved certificate', criteriaType: 'approved_certs', threshold: 1 },
-  ];
-
   try {
     await pool.query('BEGIN');
 
-    for (const c of characters) {
-      const exists = await pool.query(`SELECT id FROM characters WHERE name = $1`, [c.name]);
-      if (exists.rows.length === 0) {
-        await pool.query(
-          `INSERT INTO characters (name, rarity, price, asset_key, is_placeholder)
-           VALUES ($1, $2, $3, $4, TRUE)`,
-          [c.name, c.rarity, c.price, c.assetKey],
-        );
-      }
+    for (const c of UNIFORGE_CHARACTERS) {
+      await pool.query(
+        `INSERT INTO characters (name, rarity, price, min_level, asset_key, description, is_placeholder)
+         SELECT $1::text, $2::text, $3::integer, $4::integer, $5::text, $6::text, FALSE
+         WHERE NOT EXISTS (SELECT 1 FROM characters WHERE name = $1::text)`,
+        [c.name, c.rarity, c.price, c.minLevel, c.assetKey, c.description],
+      );
+      await pool.query(
+        `UPDATE characters
+         SET rarity = $2, price = $3, min_level = $4, asset_key = $5, description = $6, is_placeholder = FALSE
+         WHERE name = $1`,
+        [c.name, c.rarity, c.price, c.minLevel, c.assetKey, c.description],
+      );
     }
 
-    for (const b of badges) {
+    for (const b of UNIFORGE_BADGES) {
       await pool.query(
         `INSERT INTO badges (code, name, description, criteria_type, threshold)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description`,
+         ON CONFLICT (code) DO UPDATE
+           SET name = EXCLUDED.name,
+               description = EXCLUDED.description,
+               criteria_type = EXCLUDED.criteria_type,
+               threshold = EXCLUDED.threshold`,
         [b.code, b.name, b.description, b.criteriaType, b.threshold],
       );
     }
 
     await pool.query('COMMIT');
-    console.log('Phase 3 seed completed: 10 starter characters (placeholder) and 6 badges.');
+    console.log('Uniforge rewards seed completed: 5 curated characters and 6 core badges.');
   } catch (err) {
     await pool.query('ROLLBACK');
     throw err;
@@ -79,9 +153,9 @@ async function seedPhase3() {
 
 if (require.main === module) {
   seedPhase3().catch((err) => {
-    console.error('Phase 3 seed failed:', err);
+    console.error('Rewards seed failed:', err);
     process.exit(1);
   });
 }
 
-module.exports = { seedPhase3 };
+module.exports = { seedPhase3, UNIFORGE_CHARACTERS, UNIFORGE_BADGES };
