@@ -28,6 +28,7 @@ import { StudentModule } from './student/student.module';
 import { SyncModule } from './sync/sync.module';
 import { UsersModule } from './users/users.module';
 import { WeakTopicsModule } from './weak-topics/weak-topics.module';
+import { PlacementModule } from './placement/placement.module';
 
 @Module({
   imports: [
@@ -60,6 +61,7 @@ import { WeakTopicsModule } from './weak-topics/weak-topics.module';
     WeakTopicsModule,
     AiModule,
     JobsModule,
+    PlacementModule,
   ],
 })
 export class AppModule {}

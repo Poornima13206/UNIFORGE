@@ -14,7 +14,7 @@ import { RateLimiterService } from '../common/services/rate-limiter.service';
 import { AppConfigService } from '../config/app-config.service';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { DatabaseService } from '../database/database.service';
-import { JwtPayload, UserRole, UserStatus } from './auth.types';
+import { ExtraPermission, JwtPayload, UserRole, UserStatus } from './auth.types';
 
 interface LoginUserRow {
   id: string;
@@ -40,6 +40,7 @@ export interface AuthenticatedProfile {
   section?: string;
   batch?: number;
   designation?: string;
+  permissions: ExtraPermission[];
 }
 
 export interface CaptchaChallenge {
@@ -260,12 +261,14 @@ export class AuthService {
       hod_flag: boolean | null;
       dept_code: string | null;
       dept_name: string | null;
+      permissions: ExtraPermission[] | null;
     }>(
       `SELECT u.id, u.email, u.role, u.status,
               s.full_name AS student_name, s.usn, s.year, s.current_semester, s.section, s.batch,
               f.full_name AS faculty_name, f.designation, f.hod_flag,
               COALESCE(sd.code, fd.code) AS dept_code,
-              COALESCE(sd.name, fd.name) AS dept_name
+              COALESCE(sd.name, fd.name) AS dept_name,
+              u.permissions
        FROM users u
        LEFT JOIN students s ON s.user_id = u.id
        LEFT JOIN departments sd ON sd.id = s.department_id
@@ -286,6 +289,7 @@ export class AuthService {
       role: row.role,
       status: row.status,
       hodFlag: Boolean(row.hod_flag),
+      permissions: Array.isArray(row.permissions) ? row.permissions : [],
       fullName:
         row.student_name ?? row.faculty_name ?? (row.role === 'admin' ? 'Administrator' : null),
       ...(row.usn ? { usn: row.usn } : {}),

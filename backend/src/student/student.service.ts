@@ -69,6 +69,16 @@ export class StudentService {
       profile_visibility: 'college' | 'connections' | 'private';
       portfolio_visibility: boolean;
       contact_visibility: boolean;
+      cgpa: string | null;
+      active_backlogs: number;
+      cgpa_verified_at: string | null;
+      active_backlogs_verified_at: string | null;
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_submitted_at: string | null;
+      active_backlogs_submitted_at: string | null;
+      cgpa_verification_remark: string;
+      active_backlogs_verification_remark: string;
     }>(
       `SELECT s.user_id, u.email, s.usn, s.full_name, d.code AS branch, d.name AS branch_name,
               s.year, s.current_semester, s.section, s.batch, f.full_name AS proctor_name,
@@ -76,6 +86,12 @@ export class StudentService {
               s.avatar_url, s.headline, s.skills, s.interests,
               s.github_url, s.linkedin_url, s.portfolio_url,
               s.profile_visibility, s.portfolio_visibility, s.contact_visibility
+              ,
+              s.cgpa, s.active_backlogs,
+              s.cgpa_verified_at, s.active_backlogs_verified_at,
+              s.cgpa_verification_status, s.active_backlogs_verification_status,
+              s.cgpa_submitted_at, s.active_backlogs_submitted_at,
+              s.cgpa_verification_remark, s.active_backlogs_verification_remark
        FROM students s
        JOIN users u ON u.id = s.user_id
        JOIN departments d ON d.id = s.department_id
@@ -180,6 +196,16 @@ export class StudentService {
       profileVisibility: row.profile_visibility || 'college',
       portfolioVisibility: row.portfolio_visibility ?? true,
       contactVisibility: row.contact_visibility ?? false,
+      cgpa: row.cgpa ? Number(row.cgpa) : null,
+      activeBacklogs: row.active_backlogs ?? 0,
+      cgpaVerifiedAt: row.cgpa_verified_at,
+      activeBacklogsVerifiedAt: row.active_backlogs_verified_at,
+      cgpaVerificationStatus: row.cgpa_verification_status,
+      activeBacklogsVerificationStatus: row.active_backlogs_verification_status,
+      cgpaSubmittedAt: row.cgpa_submitted_at,
+      activeBacklogsSubmittedAt: row.active_backlogs_submitted_at,
+      cgpaVerificationRemark: row.cgpa_verification_remark,
+      activeBacklogsVerificationRemark: row.active_backlogs_verification_remark,
       streak: {
         ...streak,
         milestones: PLATFORM_CONFIG.streakMilestones.map((days) => ({

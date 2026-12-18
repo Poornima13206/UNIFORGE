@@ -21,6 +21,7 @@ export interface AuthUserProfile {
   section?: string;
   batch?: number;
   designation?: string;
+  permissions?: Array<'placement_cell' | 'achievers_committee'>;
 }
 
 interface AuthContextValue {

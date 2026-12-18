@@ -17,6 +17,38 @@ export class StorageService {
 
   constructor(private readonly config: AppConfigService) {}
 
+  validatePlacementResume(file: {
+    originalname: string;
+    mimetype: string;
+    size: number;
+    buffer: Buffer;
+  }): void {
+    if (!file || !file.buffer || file.size <= 0) {
+      throw new UnprocessableEntityException('Resume PDF is required');
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new UnprocessableEntityException('Resume exceeds the maximum allowed size of 5 MB');
+    }
+    if (file.mimetype !== 'application/pdf') {
+      throw new UnprocessableEntityException('Only PDF resumes are allowed');
+    }
+    if (file.buffer.subarray(0, 4).toString('ascii') !== '%PDF') {
+      throw new UnprocessableEntityException('Resume file signature is not a valid PDF');
+    }
+  }
+
+  async savePlacementResume(
+    studentId: string,
+    file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ): Promise<StoredFileMeta> {
+    this.validatePlacementResume(file);
+    const fileKey = `placement-resumes/${studentId}/${crypto.randomUUID()}.pdf`;
+    const fullPath = this.resolveSafePath(fileKey);
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    await fs.writeFile(fullPath, file.buffer);
+    return { fileKey, mimeType: 'application/pdf', sizeBytes: file.size };
+  }
+
   validateUploadFile(file: {
     originalname: string;
     mimetype: string;

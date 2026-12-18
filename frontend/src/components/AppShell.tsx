@@ -9,6 +9,7 @@ import {
   Bell,
   BookOpenCheck,
   Bot,
+  Briefcase,
   FileText,
   Flame,
   LayoutDashboard,
@@ -82,6 +83,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       { href: '/student/quizzes', label: 'Quizzes', icon: <BookOpenCheck className="h-4 w-4" /> },
       { href: '/student/interview', label: 'AI Interview', icon: <Bot className="h-4 w-4" /> },
       { href: '/student/resume', label: 'Resume', icon: <FileText className="h-4 w-4" /> },
+      { href: '/student/placement', label: 'Placements', icon: <Briefcase className="h-4 w-4" /> },
       { href: '/student/rewards', label: 'Rewards', icon: <Trophy className="h-4 w-4" /> },
       { href: '/student/certificates', label: 'Certificates', icon: <Award className="h-4 w-4" /> },
       { href: '/student/contests', label: 'Contests', icon: <Swords className="h-4 w-4" /> },
@@ -100,6 +102,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   } else if (user?.role === 'faculty') {
     navItems = [
       { href: '/faculty', label: 'Faculty Portal', icon: <LayoutDashboard className="h-4 w-4" /> },
+      ...(user.permissions?.includes('placement_cell')
+        ? [{ href: '/placement', label: 'Placements', icon: <Briefcase className="h-4 w-4" /> }]
+        : []),
       {
         href: '/faculty/analytics',
         label: 'Analytics & Exports',
@@ -124,6 +129,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   } else if (user?.role === 'admin') {
     navItems = [
       { href: '/admin', label: 'Users & Audit', icon: <ShieldCheck className="h-4 w-4" /> },
+      { href: '/placement', label: 'Placements', icon: <Briefcase className="h-4 w-4" /> },
       {
         href: '/admin/engagement',
         label: 'Overview, Contests & Lists',

@@ -15,7 +15,10 @@ export type NotificationType =
   | 'badge_earned'
   | 'roadmap_milestone'
   | 'contest_upcoming'
-  | 'account_issue';
+  | 'account_issue'
+  | 'placement_published'
+  | 'placement_application_received'
+  | 'placement_status_changed';
 
 export interface NotificationRow {
   id: string;
@@ -66,10 +69,15 @@ export class NotificationsService {
       title: string;
       body: string;
       referenceId?: string | null;
+      inactivityPeriodKey?: string | null;
     },
   ): Promise<void> {
     for (const recipientId of recipientIds) {
-      await this.create({ ...input, recipientId });
+      await this.create({
+        ...input,
+        recipientId,
+        inactivityPeriodKey: input.inactivityPeriodKey ?? null,
+      });
     }
   }
 

@@ -1,16 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
   BarChart3,
   Bot,
+  Camera,
+  CameraOff,
   CheckCircle2,
+  Download,
   Play,
   Send,
   ShieldCheck,
   Sparkles,
+  StopCircle,
+  Video,
 } from 'lucide-react';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
 import {
@@ -78,6 +83,20 @@ export default function StudentAiInterviewPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cameraStatus, setCameraStatus] = useState<
+    'idle' | 'starting' | 'ready' | 'denied' | 'unavailable'
+  >('idle');
+  const [cameraMessage, setCameraMessage] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
+  const [recordingName, setRecordingName] = useState('uniforge-interview.webm');
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordingUrlRef = useRef<string | null>(null);
 
   const loadSessions = useCallback(async () => {
     setLoading(true);
@@ -95,11 +114,152 @@ export default function StudentAiInterviewPage() {
     void loadSessions();
   }, [loadSessions]);
 
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraStatus('idle');
+  }, []);
+
+  const clearRecording = useCallback(() => {
+    if (recordingUrlRef.current) {
+      URL.revokeObjectURL(recordingUrlRef.current);
+      recordingUrlRef.current = null;
+    }
+    setRecordingUrl(null);
+    chunksRef.current = [];
+  }, []);
+
+  const stopRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopRecording();
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (recordingUrlRef.current) {
+        URL.revokeObjectURL(recordingUrlRef.current);
+      }
+    };
+  }, [stopRecording]);
+
+  const startCamera = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraStatus('unavailable');
+      setCameraMessage(
+        'Camera recording is not supported in this browser or context. The text interview will still work.',
+      );
+      return;
+    }
+
+    setCameraStatus('starting');
+    setCameraMessage(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+        audio: true,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+      setCameraStatus('ready');
+    } catch (err) {
+      const domError = err as DOMException;
+      if (domError?.name === 'NotAllowedError' || domError?.name === 'PermissionDeniedError') {
+        setCameraStatus('denied');
+        setCameraMessage('Camera and microphone permission was denied. You can continue with text answers.');
+      } else if (domError?.name === 'NotFoundError' || domError?.name === 'DevicesNotFoundError') {
+        setCameraStatus('unavailable');
+        setCameraMessage('No camera or microphone was found. You can continue with text answers.');
+      } else {
+        setCameraStatus('unavailable');
+        setCameraMessage('Camera could not be started. You can continue with text answers.');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [activeSessionId]);
+
+  const startRecording = useCallback(() => {
+    setRecordingError(null);
+    if (!window.MediaRecorder) {
+      setRecordingError('This browser does not support video recording.');
+      return;
+    }
+    const stream = streamRef.current;
+    if (!stream) {
+      setRecordingError('Start the camera before recording.');
+      return;
+    }
+
+    clearRecording();
+    chunksRef.current = [];
+
+    const mimeType = [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+      'video/mp4',
+    ].find((type) =>
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? MediaRecorder.isTypeSupported(type)
+        : false,
+    );
+
+    try {
+      const recorder = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType } : undefined,
+      );
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => {
+        setIsRecording(false);
+        if (chunksRef.current.length === 0) return;
+
+        const type = recorder.mimeType || mimeType || 'video/webm';
+        const blob = new Blob(chunksRef.current, { type });
+        const url = URL.createObjectURL(blob);
+        recordingUrlRef.current = url;
+        setRecordingUrl(url);
+        setRecordingName(
+          type.includes('mp4') ? 'uniforge-interview.mp4' : 'uniforge-interview.webm',
+        );
+      };
+      recorder.onerror = () => {
+        setIsRecording(false);
+        setRecordingError('Recording stopped because a browser recording error occurred.');
+      };
+      recorder.start(1000);
+      setIsRecording(true);
+    } catch {
+      setRecordingError('Recording could not be started in this browser.');
+    }
+  }, [clearRecording]);
+
   const onStart = async () => {
     setBusy(true);
     setError(null);
     setReport(null);
     setLastEval(null);
+    clearRecording();
+    await startCamera();
     try {
       const res = await apiFetch<{
         canStart: boolean;
@@ -115,6 +275,8 @@ export default function StudentAiInterviewPage() {
       });
 
       if (!res.canStart) {
+        stopRecording();
+        stopCamera();
         setError(res.message || 'Complete more roadmap/quiz/project items first.');
         return;
       }
@@ -126,6 +288,8 @@ export default function StudentAiInterviewPage() {
       setMaxTurns(res.maxTurns ?? 8);
       await loadSessions();
     } catch (err) {
+      stopRecording();
+      stopCamera();
       setError(err instanceof ApiError ? err.message : 'Unable to start AI interview');
     } finally {
       setBusy(false);
@@ -154,6 +318,8 @@ export default function StudentAiInterviewPage() {
         setReport(res.report);
         setActiveSessionId(null);
         setQuestion(null);
+        stopRecording();
+        stopCamera();
         await loadSessions();
       } else if (res.nextTurn) {
         setTurnNumber(res.nextTurn.turnNumber);
@@ -334,6 +500,82 @@ export default function StudentAiInterviewPage() {
                 {category.toUpperCase()} · {difficulty.toUpperCase()}
               </StatusBadge>
             </div>
+            <div className="grid gap-4 lg:grid-cols-[minmax(220px,320px)_1fr]">
+              <div className="space-y-2">
+                <div className="relative aspect-video overflow-hidden rounded-xl border border-border bg-black">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className="h-full w-full object-cover"
+                    aria-label="Live webcam preview"
+                  />
+                  {cameraStatus !== 'ready' && (
+                    <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-white/80">
+                      {cameraStatus === 'starting'
+                        ? 'Starting camera...'
+                        : cameraStatus === 'denied'
+                        ? 'Camera permission denied'
+                        : cameraStatus === 'unavailable'
+                        ? 'Camera unavailable'
+                        : 'Camera is stopped'}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void startCamera()}
+                    disabled={cameraStatus === 'starting' || cameraStatus === 'ready'}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-subtle px-3 py-2 text-xs font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Start Camera
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    disabled={cameraStatus === 'idle'}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-subtle px-3 py-2 text-xs font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CameraOff className="h-3.5 w-3.5" />
+                    Stop Camera
+                  </button>
+                </div>
+                {cameraMessage && (
+                  <p className="text-xs leading-5 text-muted">{cameraMessage}</p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={startRecording}
+                    disabled={isRecording || cameraStatus !== 'ready'}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    Start Recording
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopRecording}
+                    disabled={!isRecording}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-status-rejected/40 bg-status-rejected/10 px-3 py-2 text-xs font-semibold text-status-rejected disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <StopCircle className="h-3.5 w-3.5" />
+                    Stop Recording
+                  </button>
+                </div>
+                {recordingError && (
+                  <p className="text-xs font-medium text-status-rejected">{recordingError}</p>
+                )}
+                {isRecording && (
+                  <p className="font-mono text-xs font-semibold text-status-rejected">
+                    Recording locally in this browser
+                  </p>
+                )}
+              </div>
+              <div className="space-y-4">
             <p className="text-base font-semibold text-ink">{question}</p>
 
             {lastEval && (
@@ -370,6 +612,8 @@ export default function StudentAiInterviewPage() {
                 Submit & Finish Interview
               </button>
             </div>
+              </div>
+            </div>
           </SectionCard>
         )}
 
@@ -388,6 +632,26 @@ export default function StudentAiInterviewPage() {
               <p className="font-mono text-xs text-status-rejected">
                 Weak Topics: {report.weakTopics.join(', ')}
               </p>
+            )}
+            {recordingUrl && (
+              <div className="space-y-3 border-t border-border pt-4">
+                <h3 className="text-sm font-bold text-ink">Browser Recording</h3>
+                <video
+                  src={recordingUrl}
+                  controls
+                  playsInline
+                  className="max-h-96 w-full rounded-xl border border-border bg-black"
+                  aria-label="Recorded interview playback"
+                />
+                <a
+                  href={recordingUrl}
+                  download={recordingName}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-subtle px-4 py-2 text-xs font-semibold text-ink hover:border-primary"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Recording
+                </a>
+              </div>
             )}
           </SectionCard>
         )}

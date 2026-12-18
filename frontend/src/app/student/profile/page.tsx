@@ -49,6 +49,14 @@ interface StudentProfileResponse {
   profileVisibility: 'college' | 'connections' | 'private';
   portfolioVisibility: boolean;
   contactVisibility: boolean;
+  cgpa: number | null;
+  activeBacklogs: number;
+  cgpaVerifiedAt: string | null;
+  activeBacklogsVerifiedAt: string | null;
+  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+  cgpaVerificationRemark: string;
+  activeBacklogsVerificationRemark: string;
 }
 
 interface PasswordForm {
@@ -251,6 +259,26 @@ export default function StudentProfilePage() {
                       <dt className="text-xs text-muted">Assigned Proctor</dt>
                       <dd className="mt-0.5 font-semibold text-ink">
                         {meta.proctorName ?? 'Not assigned yet'}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-border bg-subtle p-3">
+                      <dt className="text-xs text-muted">Verified CGPA</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-ink">
+                        {meta.cgpa !== null && meta.cgpa !== undefined
+                          ? meta.cgpa.toFixed(2)
+                          : 'Not verified'}
+                      </dd>
+                      <dd className="mt-1 text-xs font-semibold text-primary">
+                        CGPA Status: {meta.cgpaVerificationStatus?.replace('_', ' ').toUpperCase() ?? 'NOT SUBMITTED'}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-border bg-subtle p-3">
+                      <dt className="text-xs text-muted">Verified Active Backlogs</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-ink">
+                        {meta.activeBacklogs ?? 0}
+                      </dd>
+                      <dd className="mt-1 text-xs font-semibold text-primary">
+                        Backlog Status: {meta.activeBacklogsVerificationStatus?.replace('_', ' ').toUpperCase() ?? 'NOT SUBMITTED'}
                       </dd>
                     </div>
                   </dl>
