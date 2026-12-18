@@ -22,6 +22,7 @@ export const PLATFORM_CONFIG = {
     midnightStreakCron: '5 0 * * *',
     leaderboardRefreshCron: '15 2 * * *',
     inactivityAlertCron: '30 2 * * *',
+    academicVerificationExpiryCron: '45 2 * * *',
   },
   scoring: {
     leetcodePoints: {

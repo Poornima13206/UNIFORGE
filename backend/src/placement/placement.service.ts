@@ -15,6 +15,7 @@ import {
   ApplyPlacementDto,
   CreatePlacementOpportunityDto,
   SubmitStudentPlacementProfileDto,
+  ReviewAcademicVerificationDto,
   UpdatePlacementApplicationStatusDto,
   UpdatePlacementOpportunityDto,
   VerifyStudentPlacementProfileDto,
@@ -406,8 +407,8 @@ export class PlacementService {
       department_id: string;
       cgpa: string | null;
       active_backlogs: number;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_verification_remark: string;
       active_backlogs_verification_remark: string;
     }>(
@@ -477,8 +478,8 @@ export class PlacementService {
       department_id: string;
       cgpa: string | null;
       active_backlogs: number;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_verification_remark?: string;
       active_backlogs_verification_remark?: string;
     },
@@ -493,6 +494,8 @@ export class PlacementService {
         reasons.push(
           `CGPA needs correction${student.cgpa_verification_remark ? `: ${student.cgpa_verification_remark}` : ''}`,
         );
+      } else if (student.cgpa_verification_status === 'due') {
+        reasons.push('CGPA verification is due for six-month re-verification');
       }
     }
     if (row.maximum_backlogs !== null) {
@@ -504,6 +507,8 @@ export class PlacementService {
         reasons.push(
           `Active backlog count needs correction${student.active_backlogs_verification_remark ? `: ${student.active_backlogs_verification_remark}` : ''}`,
         );
+      } else if (student.active_backlogs_verification_status === 'due') {
+        reasons.push('Active backlog verification is due for six-month re-verification');
       }
     }
     const batches = Array.isArray(row.eligible_batches) ? row.eligible_batches : [];
@@ -551,8 +556,8 @@ export class PlacementService {
       department_id: string;
       cgpa: string | null;
       active_backlogs: number;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_verification_remark: string;
       active_backlogs_verification_remark: string;
     }>(
@@ -600,8 +605,8 @@ export class PlacementService {
       cgpa: string | null;
       active_backlogs: number;
       skills: string[];
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_verification_remark: string;
       active_backlogs_verification_remark: string;
     }>(
@@ -786,8 +791,8 @@ export class PlacementService {
       active_backlogs: number;
       cgpa_verified_at: string | null;
       active_backlogs_verified_at: string | null;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_verification_remark: string;
       active_backlogs_verification_remark: string;
     }>(
@@ -920,7 +925,9 @@ export class PlacementService {
     studentId: string,
     dto: VerifyStudentPlacementProfileDto,
   ) {
-    this.assertPlacementPublisher(actor);
+    if (actor.role !== 'admin') {
+      throw new ForbiddenException('Only an Admin or the assigned Proctor can override verification');
+    }
     const studentRes = await this.db.query<{ user_id: string }>(
       `SELECT user_id FROM students WHERE user_id = $1`,
       [studentId],
@@ -1005,8 +1012,8 @@ export class PlacementService {
     const res = await this.db.query<{
       cgpa: string | null;
       active_backlogs: number;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_submitted_at: string | null;
       active_backlogs_submitted_at: string | null;
       cgpa_reviewed_at: string | null;
@@ -1038,29 +1045,148 @@ export class PlacementService {
     };
   }
 
-  async submitMyProfile(studentId: string, dto: SubmitStudentPlacementProfileDto) {
-    await this.db.query(
-      `UPDATE students SET
-        cgpa = $1,
-        active_backlogs = $2,
-        cgpa_verification_status = 'pending',
-        active_backlogs_verification_status = 'pending',
-        cgpa_submitted_at = NOW(),
-        active_backlogs_submitted_at = NOW(),
-        cgpa_reviewed_at = NULL,
-        active_backlogs_reviewed_at = NULL,
-        cgpa_reviewed_by = NULL,
-        active_backlogs_reviewed_by = NULL,
-        cgpa_verified_at = NULL,
-        cgpa_verified_by = NULL,
-        active_backlogs_verified_at = NULL,
-        active_backlogs_verified_by = NULL,
-        cgpa_verification_remark = '',
-        active_backlogs_verification_remark = '',
-        updated_at = NOW()
-       WHERE user_id = $3`,
-      [dto.cgpa, dto.activeBacklogs, studentId],
+  async ensurePendingAcademicVerificationRequests(): Promise<number> {
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      proctor_id: string;
+      student_name: string;
+    }>(
+      `WITH inserted AS (
+        INSERT INTO academic_verification_requests (
+          student_id, proctor_id, cgpa, active_backlogs, status, submitted_at
+        )
+        SELECT s.user_id, s.proctor_id, s.cgpa, s.active_backlogs, 'pending', NOW()
+        FROM students s
+        WHERE s.proctor_id IS NOT NULL
+          AND s.cgpa IS NOT NULL
+          AND (
+            s.cgpa_verification_status = 'pending'
+            OR s.active_backlogs_verification_status = 'pending'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM academic_verification_requests r
+            WHERE r.student_id = s.user_id AND r.status = 'pending'
+          )
+        RETURNING id, student_id, proctor_id
+      )
+      SELECT i.id, i.student_id, i.proctor_id, s.full_name AS student_name
+      FROM inserted i
+      JOIN students s ON s.user_id = i.student_id`,
     );
+    for (const row of res.rows) {
+      await this.notifications.create({
+        recipientId: row.proctor_id,
+        type: 'placement_status_changed',
+        title: 'Academic verification request',
+        body: `${row.student_name} submitted CGPA and active backlog details for verification.`,
+        referenceId: row.id,
+      });
+    }
+    return res.rows.length;
+  }
+
+  async submitMyProfile(studentId: string, dto: SubmitStudentPlacementProfileDto) {
+    await this.ensurePendingAcademicVerificationRequests();
+    const studentRes = await this.db.query<{
+      proctor_id: string | null;
+      full_name: string;
+      cgpa_verification_status: string;
+      active_backlogs_verification_status: string;
+    }>(
+      `SELECT proctor_id, full_name, cgpa_verification_status,
+              active_backlogs_verification_status
+       FROM students WHERE user_id = $1`,
+      [studentId],
+    );
+    const student = studentRes.rows[0];
+    if (!student) throw new NotFoundException('Student profile not found');
+    if (
+      student.cgpa_verification_status === 'pending' ||
+      student.active_backlogs_verification_status === 'pending'
+    ) {
+      throw new ForbiddenException('Academic details are already pending Proctor verification');
+    }
+    if (
+      student.cgpa_verification_status === 'verified' &&
+      student.active_backlogs_verification_status === 'verified'
+    ) {
+      const now = new Date();
+      const datesRes = await this.db.query<{ latest_verification: string | null }>(
+        `SELECT MAX(valid_until) AS latest_verification
+         FROM academic_verification_history
+         WHERE student_id = $1 AND action = 'approved'`,
+        [studentId],
+      );
+      const validUntil = datesRes.rows[0]?.latest_verification
+        ? new Date(datesRes.rows[0].latest_verification)
+        : null;
+      if (validUntil && validUntil.getTime() > now.getTime()) {
+        throw new ForbiddenException(
+          'Verified academic values are locked until re-verification becomes due',
+        );
+      }
+    }
+    if (!student.proctor_id) {
+      throw new UnprocessableEntityException(
+        'No Proctor is assigned. Contact the college administrator before submitting academic details.',
+      );
+    }
+
+    const requestRes = await this.db.withTransaction(async (client) => {
+      await client.query(
+        `SELECT user_id FROM students WHERE user_id = $1 FOR UPDATE`,
+        [studentId],
+      );
+      const duplicateRes = await client.query<{ id: string }>(
+        `SELECT id FROM academic_verification_requests
+         WHERE student_id = $1 AND status = 'pending'
+         LIMIT 1`,
+        [studentId],
+      );
+      if (duplicateRes.rows[0]) {
+        throw new ConflictException(
+          'Academic details are already pending verification by your assigned Proctor',
+        );
+      }
+      await client.query(
+        `UPDATE students SET
+          cgpa = $1,
+          active_backlogs = $2,
+          cgpa_verification_status = 'pending',
+          active_backlogs_verification_status = 'pending',
+          cgpa_submitted_at = NOW(),
+          active_backlogs_submitted_at = NOW(),
+          cgpa_reviewed_at = NULL,
+          active_backlogs_reviewed_at = NULL,
+          cgpa_reviewed_by = NULL,
+          active_backlogs_reviewed_by = NULL,
+          cgpa_verified_at = NULL,
+          cgpa_verified_by = NULL,
+          active_backlogs_verified_at = NULL,
+          active_backlogs_verified_by = NULL,
+          cgpa_verification_remark = '',
+          active_backlogs_verification_remark = '',
+          updated_at = NOW()
+         WHERE user_id = $3`,
+        [dto.cgpa, dto.activeBacklogs, studentId],
+      );
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO academic_verification_requests (
+          student_id, proctor_id, cgpa, active_backlogs, status, submitted_at
+        ) VALUES ($1,$2,$3,$4,'pending',NOW())
+        RETURNING id`,
+        [studentId, student.proctor_id, dto.cgpa, dto.activeBacklogs],
+      );
+      return inserted.rows[0];
+    });
+    await this.notifications.create({
+      recipientId: student.proctor_id,
+      type: 'placement_status_changed',
+      title: 'Academic verification request',
+      body: `${student.full_name} submitted CGPA and active backlog details for verification.`,
+      referenceId: requestRes.id,
+    });
     await this.audit.log({
       actorId: studentId,
       action: 'placement_profile_verification_submitted',
@@ -1068,7 +1194,342 @@ export class PlacementService {
       entityId: studentId,
       metadata: { cgpa: dto.cgpa, activeBacklogs: dto.activeBacklogs },
     });
-    return { message: 'CGPA and backlog values submitted for verification' };
+    return {
+      message:
+        "Academic details submitted successfully. Waiting for your assigned Proctor's verification.",
+    };
+  }
+
+  async listAcademicVerifications(actor: AuthUser) {
+    if (actor.role !== 'admin' && actor.role !== 'faculty') {
+      throw new ForbiddenException('Only Proctors and Admins can review academic verification');
+    }
+    await this.ensurePendingAcademicVerificationRequests();
+    const where =
+      actor.role === 'admin'
+        ? ''
+        : `WHERE r.status = 'pending'
+           AND r.proctor_id = $1
+           AND s.proctor_id = $1`;
+    const params = actor.role === 'admin' ? [] : [actor.userId];
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      proctor_id: string | null;
+      cgpa: string;
+      active_backlogs: number;
+      status: string;
+      rejection_reason: string;
+      submitted_at: string;
+      reviewed_at: string | null;
+      student_name: string;
+      usn: string;
+      branch: string;
+      batch: number;
+      cgpa_status: string;
+      backlog_status: string;
+    }>(
+      `SELECT r.id, r.student_id, r.proctor_id, r.cgpa, r.active_backlogs,
+              r.status, r.rejection_reason, r.submitted_at, r.reviewed_at,
+              s.full_name AS student_name, s.usn, d.code AS branch, s.batch,
+              s.cgpa_verification_status AS cgpa_status,
+              s.active_backlogs_verification_status AS backlog_status
+       FROM academic_verification_requests r
+       JOIN students s ON s.user_id = r.student_id
+       JOIN departments d ON d.id = s.department_id
+       ${where}
+       ORDER BY
+         CASE r.status WHEN 'pending' THEN 0 WHEN 'due' THEN 1 ELSE 2 END,
+         r.submitted_at DESC`,
+      params,
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      studentId: r.student_id,
+      proctorId: r.proctor_id,
+      studentName: r.student_name,
+      usn: r.usn,
+      branch: r.branch,
+      batch: r.batch,
+      cgpa: Number(r.cgpa),
+      activeBacklogs: r.active_backlogs,
+      status: r.status,
+      rejectionReason: r.rejection_reason,
+      submittedAt: r.submitted_at,
+      reviewedAt: r.reviewed_at,
+      cgpaStatus: r.cgpa_status,
+      backlogStatus: r.backlog_status,
+    }));
+  }
+
+  async reviewAcademicVerification(
+    actor: AuthUser,
+    requestId: string,
+    dto: ReviewAcademicVerificationDto,
+  ) {
+    const res = await this.db.query<{
+      id: string;
+      student_id: string;
+      proctor_id: string | null;
+      cgpa: string;
+      active_backlogs: number;
+      status: string;
+    }>(
+      `SELECT id, student_id, proctor_id, cgpa, active_backlogs, status
+       FROM academic_verification_requests WHERE id = $1`,
+      [requestId],
+    );
+    const request = res.rows[0];
+    if (!request) throw new NotFoundException('Academic verification request not found');
+    if (request.status !== 'pending') {
+      throw new UnprocessableEntityException('This academic verification request was already reviewed');
+    }
+    if (actor.role === 'faculty') {
+      const assignedRes = await this.db.query<{ user_id: string }>(
+        `SELECT user_id FROM students
+         WHERE user_id = $1 AND proctor_id = $2`,
+        [request.student_id, actor.userId],
+      );
+      if (!assignedRes.rows[0]) {
+        throw new ForbiddenException(
+          'Only the assigned Proctor can approve or reject this student',
+        );
+      }
+    } else if (actor.role !== 'admin') {
+      throw new ForbiddenException('Academic verification review is restricted');
+    }
+
+    if (dto.decision === 'rejected' && !dto.rejectionReason?.trim()) {
+      throw new UnprocessableEntityException('A rejection reason is required');
+    }
+
+    await this.db.withTransaction(async (client) => {
+      const now = new Date();
+      const validUntil = new Date(now);
+      validUntil.setMonth(validUntil.getMonth() + 6);
+
+      await client.query(
+        `UPDATE academic_verification_requests SET
+          status = $1,
+          rejection_reason = $2,
+          reviewed_at = NOW(),
+          reviewed_by = $3,
+          due_at = CASE WHEN $1 = 'verified' THEN $4::timestamptz ELSE NULL END,
+          updated_at = NOW()
+         WHERE id = $5`,
+        [
+          dto.decision === 'approved' ? 'verified' : 'rejected',
+          dto.rejectionReason?.trim() ?? '',
+          actor.userId,
+          dto.decision === 'approved' ? validUntil.toISOString() : null,
+          requestId,
+        ],
+      );
+
+      if (dto.decision === 'approved') {
+        await client.query(
+          `UPDATE students SET
+            cgpa = $1,
+            active_backlogs = $2,
+            cgpa_verification_status = 'verified',
+            active_backlogs_verification_status = 'verified',
+            cgpa_verified_at = NOW(),
+            cgpa_verified_by = $3,
+            active_backlogs_verified_at = NOW(),
+            active_backlogs_verified_by = $3,
+            cgpa_reviewed_at = NOW(),
+            active_backlogs_reviewed_at = NOW(),
+            cgpa_reviewed_by = $3,
+            active_backlogs_reviewed_by = $3,
+            cgpa_verification_remark = '',
+            active_backlogs_verification_remark = '',
+            updated_at = NOW()
+           WHERE user_id = $4`,
+          [Number(request.cgpa), request.active_backlogs, actor.userId, request.student_id],
+        );
+        await client.query(
+          `INSERT INTO academic_verification_history (
+            student_id, request_id, cgpa, active_backlogs, verifier_id,
+            action, rejection_reason, verified_at, valid_until
+          ) VALUES ($1,$2,$3,$4,$5,'approved','',NOW(),$6::timestamptz)`,
+          [
+            request.student_id,
+            requestId,
+            Number(request.cgpa),
+            request.active_backlogs,
+            actor.userId,
+            validUntil.toISOString(),
+          ],
+        );
+      } else {
+        await client.query(
+          `UPDATE students SET
+            cgpa_verification_status = 'rejected',
+            active_backlogs_verification_status = 'rejected',
+            cgpa_verification_remark = $1,
+            active_backlogs_verification_remark = $1,
+            cgpa_reviewed_at = NOW(),
+            active_backlogs_reviewed_at = NOW(),
+            cgpa_reviewed_by = $2,
+            active_backlogs_reviewed_by = $2,
+            updated_at = NOW()
+           WHERE user_id = $3`,
+          [dto.rejectionReason!.trim(), actor.userId, request.student_id],
+        );
+        await client.query(
+          `INSERT INTO academic_verification_history (
+            student_id, request_id, cgpa, active_backlogs, verifier_id,
+            action, rejection_reason, verified_at
+          ) VALUES ($1,$2,$3,$4,$5,'rejected',$6,NOW())`,
+          [
+            request.student_id,
+            requestId,
+            Number(request.cgpa),
+            request.active_backlogs,
+            actor.userId,
+            dto.rejectionReason!.trim(),
+          ],
+        );
+      }
+    });
+
+    await this.notifications.create({
+      recipientId: request.student_id,
+      type: 'placement_status_changed',
+      title:
+        dto.decision === 'approved'
+          ? 'Academic verification approved'
+          : 'Academic verification needs correction',
+      body:
+        dto.decision === 'approved'
+          ? 'Your CGPA and active backlog values are now verified for six months.'
+          : dto.rejectionReason?.trim() || 'Please correct and resubmit your academic details.',
+      referenceId: requestId,
+    });
+    await this.audit.log({
+      actorId: actor.userId,
+      action:
+        dto.decision === 'approved'
+          ? 'academic_verification_approved'
+          : 'academic_verification_rejected',
+      entity: 'academic_verification_requests',
+      entityId: requestId,
+      metadata: {
+        studentId: request.student_id,
+        cgpa: Number(request.cgpa),
+        activeBacklogs: request.active_backlogs,
+        rejectionReason: dto.rejectionReason?.trim() ?? '',
+        adminOverride: actor.role === 'admin',
+      },
+    });
+    return {
+      message:
+        dto.decision === 'approved'
+          ? 'Academic verification approved'
+          : 'Academic verification rejected',
+    };
+  }
+
+  async expireAcademicVerifications(now = new Date()) {
+    const res = await this.db.query<{
+      student_id: string;
+      proctor_id: string | null;
+      cgpa: string;
+      active_backlogs: number;
+      request_id: string | null;
+      verifier_id: string;
+    }>(
+      `SELECT s.user_id AS student_id, s.proctor_id,
+              s.cgpa, s.active_backlogs,
+              h.request_id, h.verifier_id
+       FROM students s
+       JOIN LATERAL (
+         SELECT request_id, verifier_id, valid_until
+         FROM academic_verification_history
+         WHERE student_id = s.user_id AND action = 'approved'
+         ORDER BY verified_at DESC
+         LIMIT 1
+       ) h ON TRUE
+       WHERE h.valid_until IS NOT NULL
+         AND h.valid_until <= $1::timestamptz
+         AND s.cgpa_verification_status = 'verified'
+         AND s.active_backlogs_verification_status = 'verified'`,
+      [now.toISOString()],
+    );
+
+    let marked = 0;
+    for (const row of res.rows) {
+      await this.db.withTransaction(async (client) => {
+        await client.query(
+          `UPDATE students SET
+            cgpa_verification_status = 'due',
+            active_backlogs_verification_status = 'due',
+            cgpa_verification_remark = 'Six-month verification period has expired',
+            active_backlogs_verification_remark = 'Six-month verification period has expired',
+            updated_at = NOW()
+           WHERE user_id = $1`,
+          [row.student_id],
+        );
+        await client.query(
+          `INSERT INTO academic_verification_history (
+            student_id, request_id, cgpa, active_backlogs, verifier_id,
+            action, rejection_reason, verified_at
+          )
+          SELECT $1,$2,$3,$4,$5,
+                 'expired','Six-month verification period has expired',NOW()
+          WHERE NOT EXISTS (
+            SELECT 1 FROM academic_verification_history
+            WHERE student_id = $1 AND action = 'expired' AND request_id = $2
+          )`,
+          [
+            row.student_id,
+            row.request_id,
+            Number(row.cgpa),
+            row.active_backlogs,
+            row.verifier_id,
+          ],
+        );
+      });
+      await this.notifications.create({
+        recipientId: row.student_id,
+        type: 'placement_status_changed',
+        title: 'Academic verification due',
+        body: 'Your CGPA and backlog verification has expired. Submit updated values for your Proctor.',
+        referenceId: row.request_id,
+      });
+      if (row.proctor_id) {
+        await this.notifications.create({
+          recipientId: row.proctor_id,
+          type: 'proctor_alert',
+          title: 'Assigned student verification due',
+          body: 'One of your assigned students has academic details due for re-verification.',
+          referenceId: row.student_id,
+        });
+      }
+      marked += 1;
+    }
+    return marked;
+  }
+
+  async getAcademicVerificationHistory(studentId: string) {
+    const res = await this.db.query<{
+      id: string;
+      cgpa: string;
+      active_backlogs: number;
+      verifier_id: string;
+      action: string;
+      rejection_reason: string;
+      verified_at: string;
+      valid_until: string | null;
+    }>(
+      `SELECT id, cgpa, active_backlogs, verifier_id, action,
+              rejection_reason, verified_at, valid_until
+       FROM academic_verification_history
+       WHERE student_id = $1
+       ORDER BY verified_at DESC`,
+      [studentId],
+    );
+    return res.rows;
   }
 
   async getApplicationResume(actor: AuthUser, applicationId: string) {

@@ -122,4 +122,80 @@ describe('CertificatesService', () => {
       'cert-1',
     ]);
   });
+
+  it('routes a certificate access request only to the assigned certificate owner', async () => {
+    const mockDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{
+            id: 'cert-1',
+            reviewer_id: 'fac-reviewer',
+            owned_by_proctor_id: 'fac-reviewer',
+            title: 'Technical Certificate',
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] }),
+    } as unknown as DatabaseService;
+    const requester: AuthUser = {
+      userId: 'fac-other',
+      email: 'other@college.edu',
+      role: 'faculty',
+      hodFlag: false,
+      permissions: [],
+    };
+    const service = new CertificatesService(
+      mockDb,
+      {} as StorageService,
+      { create: jest.fn().mockResolvedValue(true) } as unknown as NotificationsService,
+      { log: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService,
+      {} as RateLimiterService,
+    );
+
+    await expect(
+      service.requestCertificateAccess(requester, 'cert-1', 'Need for review'),
+    ).resolves.toEqual({ message: 'Certificate access request submitted' });
+    expect(mockDb.query).toHaveBeenCalledWith(
+      expect.stringContaining('certificate_access_requests'),
+      expect.arrayContaining(['cert-1', 'fac-other', 'fac-reviewer', 'Need for review']),
+    );
+  });
+
+  it('allows a granted faculty access to open an otherwise private certificate', async () => {
+    const mockDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{
+            id: 'cert-1',
+            student_id: 'stu-1',
+            reviewer_id: 'fac-reviewer',
+            proctor_id: 'fac-reviewer',
+            file_key: 'certificates/stu-1/test.pdf',
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [{ id: 'access-1' }] }),
+    } as unknown as DatabaseService;
+    const requester: AuthUser = {
+      userId: 'fac-other',
+      email: 'other@college.edu',
+      role: 'faculty',
+      hodFlag: false,
+      permissions: [],
+    };
+    const service = new CertificatesService(
+      mockDb,
+      { createSignedToken: jest.fn().mockReturnValue('signed-token') } as unknown as StorageService,
+      {} as NotificationsService,
+      {} as AuditService,
+      {} as RateLimiterService,
+    );
+
+    await expect(
+      service.getSignedDownloadUrl('cert-1', requester),
+    ).resolves.toEqual(
+      expect.objectContaining({ url: expect.stringContaining('signed-token') }),
+    );
+  });
 });

@@ -10,6 +10,7 @@ import { RewardsService } from '../rewards/rewards.service';
 import { previousIstDateString, toIstDateString } from '../streaks/streak.calculator';
 import { StreaksService } from '../streaks/streaks.service';
 import { SyncService } from '../sync/sync.service';
+import { PlacementService } from '../placement/placement.service';
 
 @Injectable()
 export class JobsService implements OnModuleInit, OnModuleDestroy {
@@ -26,6 +27,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     private readonly facultyService: FacultyService,
     private readonly contestsService: ContestsService,
     private readonly rewardsService: RewardsService,
+    private readonly placementService: PlacementService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -130,6 +132,20 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
         removeOnFail: 20,
       },
     );
+
+    await this.queue.add(
+      'academic-verification-expiry',
+      {},
+      {
+        repeat: {
+          pattern: PLATFORM_CONFIG.schedules.academicVerificationExpiryCron,
+          tz: PLATFORM_CONFIG.timezone,
+        },
+        attempts: 2,
+        removeOnComplete: 20,
+        removeOnFail: 20,
+      },
+    );
   }
 
   async handleJob(name: string): Promise<void> {
@@ -156,6 +172,11 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
 
     if (name === 'inactivity-alert-check') {
       await this.facultyService.runInactivityAlerts();
+      return;
+    }
+
+    if (name === 'academic-verification-expiry') {
+      await this.placementService.expireAcademicVerifications();
     }
   }
 

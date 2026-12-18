@@ -5,6 +5,7 @@ import { LeaderboardsModule } from '../leaderboards/leaderboards.module';
 import { RewardsModule } from '../rewards/rewards.module';
 import { StreaksModule } from '../streaks/streaks.module';
 import { SyncModule } from '../sync/sync.module';
+import { PlacementModule } from '../placement/placement.module';
 import { JobsService } from './jobs.service';
 
 @Module({
@@ -15,6 +16,7 @@ import { JobsService } from './jobs.service';
     FacultyModule,
     ContestsModule,
     RewardsModule,
+    PlacementModule,
   ],
   providers: [JobsService],
   exports: [JobsService],

@@ -59,8 +59,27 @@ interface Application {
   activeBacklogs: number;
   cgpaVerifiedAt: string | null;
   activeBacklogsVerifiedAt: string | null;
-  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+  cgpaVerificationRemark: string;
+  activeBacklogsVerificationRemark: string;
+}
+
+interface AcademicVerificationItem {
+  id: string;
+  studentId: string;
+  studentName: string;
+  usn: string;
+  branch: string;
+  batch: number;
+  cgpa: number;
+  activeBacklogs: number;
+  status: 'pending' | 'verified' | 'rejected' | 'due';
+  rejectionReason: string;
+  submittedAt: string;
+  reviewedAt: string | null;
+  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
   cgpaVerificationRemark: string;
   activeBacklogsVerificationRemark: string;
 }
@@ -69,6 +88,9 @@ export default function PlacementManagementPage() {
   const { user } = useAuth();
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
+  const [academicVerifications, setAcademicVerifications] = useState<
+    AcademicVerificationItem[]
+  >([]);
   const [departments, setDepartments] = useState<Array<{ id: string; code: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +98,7 @@ export default function PlacementManagementPage() {
   const [remarks, setRemarks] = useState<Record<string, string>>({});
   const [cgpaRemarks, setCgpaRemarks] = useState<Record<string, string>>({});
   const [backlogRemarks, setBacklogRemarks] = useState<Record<string, string>>({});
+  const [academicRejectReasons, setAcademicRejectReasons] = useState<Record<string, string>>({});
 
   const [companyName, setCompanyName] = useState('');
   const [companyLogoUrl, setCompanyLogoUrl] = useState('');
@@ -116,14 +139,16 @@ export default function PlacementManagementPage() {
         if (value) params.set(key, value);
       });
       const suffix = params.toString() ? `?${params.toString()}` : '';
-      const [opportunitiesRes, applicationsRes, departmentsRes] = await Promise.all([
+      const [opportunitiesRes, applicationsRes, departmentsRes, academicRes] = await Promise.all([
         apiFetch<Opportunity[]>('/placements/manage/opportunities'),
         apiFetch<Application[]>(`/placements/manage/applications${suffix}`),
         apiFetch<Array<{ id: string; code: string; name: string }>>('/placements/departments'),
+        apiFetch<AcademicVerificationItem[]>('/placements/academic-verifications'),
       ]);
       setOpportunities(opportunitiesRes);
       setApplications(applicationsRes);
       setDepartments(departmentsRes);
+      setAcademicVerifications(academicRes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load placement management');
     } finally {
@@ -245,6 +270,34 @@ export default function PlacementManagementPage() {
     }
   };
 
+  const reviewAcademicVerification = async (
+    item: AcademicVerificationItem,
+    decision: 'approved' | 'rejected',
+  ) => {
+    setError(null);
+    try {
+      await apiFetch(`/placements/academic-verifications/${item.id}/review`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          decision,
+          rejectionReason: academicRejectReasons[item.id] ?? '',
+        }),
+      });
+      setSuccess(
+        decision === 'approved'
+          ? 'Academic verification approved.'
+          : 'Academic verification rejected with correction requested.',
+      );
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to review academic verification',
+      );
+    }
+  };
+
   const downloadResume = (applicationId: string) => {
     const apiOrigin = (
       process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:4000/api/v1'
@@ -357,6 +410,75 @@ export default function PlacementManagementPage() {
             <LoadingSkeleton rows={2} />
           ) : (
             <>
+              {user?.role === 'admin' && (
+                <SectionCard>
+                  <h2 className="text-lg font-bold text-ink">Academic Verification — Overall View</h2>
+                  {academicVerifications.length === 0 ? (
+                    <p className="mt-3 text-sm text-muted">No academic verification requests.</p>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {academicVerifications.map((item) => (
+                        <div key={item.id} className="rounded-xl border border-border bg-subtle p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-bold text-ink">
+                                {item.studentName} · {item.usn}
+                              </p>
+                              <p className="mt-1 text-xs text-muted">
+                                {item.branch} · Batch {item.batch} · CGPA {item.cgpa.toFixed(2)} ·
+                                Backlogs {item.activeBacklogs}
+                              </p>
+                              <p className="mt-1 text-xs text-muted">
+                                Submitted {new Date(item.submittedAt).toLocaleString()}
+                              </p>
+                            </div>
+                            <StatusBadge
+                              tone={
+                                item.status === 'verified'
+                                  ? 'approved'
+                                  : item.status === 'rejected'
+                                  ? 'rejected'
+                                  : 'pending'
+                              }
+                            >
+                              {item.status.toUpperCase()}
+                            </StatusBadge>
+                          </div>
+                          {item.status === 'pending' && (
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <input
+                                value={academicRejectReasons[item.id] ?? ''}
+                                onChange={(event) =>
+                                  setAcademicRejectReasons((current) => ({
+                                    ...current,
+                                    [item.id]: event.target.value,
+                                  }))
+                                }
+                                placeholder="Admin override rejection reason"
+                                className="min-w-[240px] flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void reviewAcademicVerification(item, 'approved')}
+                                className="rounded-lg bg-status-approved px-3 py-1.5 text-xs font-semibold text-card"
+                              >
+                                Approve Override
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void reviewAcademicVerification(item, 'rejected')}
+                                className="rounded-lg bg-status-rejected px-3 py-1.5 text-xs font-semibold text-card"
+                              >
+                                Reject Override
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </SectionCard>
+              )}
               <SectionCard>
                 <h2 className="text-lg font-bold text-ink">Placement Opportunities</h2>
                 <div className="mt-4 grid gap-3">

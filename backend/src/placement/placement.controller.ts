@@ -22,6 +22,7 @@ import {
   ApplyPlacementDto,
   CreatePlacementOpportunityDto,
   ReassignPlacementPublisherDto,
+  ReviewAcademicVerificationDto,
   SubmitStudentPlacementProfileDto,
   UpdatePlacementApplicationStatusDto,
   UpdatePlacementOpportunityDto,
@@ -47,6 +48,28 @@ export class PlacementController {
     @Body() dto: SubmitStudentPlacementProfileDto,
   ) {
     return this.placement.submitMyProfile(user.userId, dto);
+  }
+
+  @Get('profile-history')
+  @Roles('student')
+  getMyAcademicVerificationHistory(@CurrentUser() user: AuthUser) {
+    return this.placement.getAcademicVerificationHistory(user.userId);
+  }
+
+  @Get('academic-verifications')
+  @Roles('faculty', 'admin')
+  listAcademicVerifications(@CurrentUser() user: AuthUser) {
+    return this.placement.listAcademicVerifications(user);
+  }
+
+  @Patch('academic-verifications/:id/review')
+  @Roles('faculty', 'admin')
+  reviewAcademicVerification(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+    @Body() dto: ReviewAcademicVerificationDto,
+  ) {
+    return this.placement.reviewAcademicVerification(user, id, dto);
   }
 
   @Get('opportunities')

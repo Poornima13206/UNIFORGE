@@ -32,6 +32,11 @@ class FeedCommentDto {
 export class AnnouncementsController {
   constructor(private readonly announcementsService: AnnouncementsService) {}
 
+  @Get('departments')
+  listDepartments() {
+    return this.announcementsService.listDepartments();
+  }
+
   @Get()
   listForCurrentUser(@CurrentUser() user: AuthUser) {
     return this.announcementsService.listForUser(user);

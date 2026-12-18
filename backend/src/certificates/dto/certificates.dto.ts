@@ -87,3 +87,20 @@ export class ReviewCertificateDto {
   @Min(0)
   manualHard?: number;
 }
+
+export class CertificateAccessRequestDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  reason?: string;
+}
+
+export class DecideCertificateAccessDto {
+  @IsIn(['approved', 'rejected'])
+  decision!: 'approved' | 'rejected';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  comment?: string;
+}

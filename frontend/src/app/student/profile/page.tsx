@@ -53,8 +53,8 @@ interface StudentProfileResponse {
   activeBacklogs: number;
   cgpaVerifiedAt: string | null;
   activeBacklogsVerifiedAt: string | null;
-  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+  cgpaVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+  activeBacklogsVerificationStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
   cgpaVerificationRemark: string;
   activeBacklogsVerificationRemark: string;
 }

@@ -16,6 +16,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RewardsService } from '../rewards/rewards.service';
 import { StorageService } from '../storage/storage.service';
 import { toIstDateString } from '../streaks/streak.calculator';
+import { ExportsService } from '../common/services/exports.service';
 import { CreateCertificateDto, ReviewCertificateDto } from './dto/certificates.dto';
 
 export function deriveAcademicYear(issueDate: string): string {
@@ -33,8 +34,8 @@ export interface CertificateListRow {
   studentName: string;
   studentUsn: string;
   proctorId: string | null;
-  reviewerId: string;
-  reviewerName: string;
+  reviewerId: string | null;
+  reviewerName: string | null;
   title: string;
   issuingOrganization: string;
   submissionType: 'certificate' | 'leetcode_screenshot';
@@ -49,6 +50,12 @@ export interface CertificateListRow {
   reviewerComment: string | null;
   reviewTime: string | null;
   uploadedAt: string;
+  ownedByProctorId: string | null;
+  assignedProctorAtSubmission: string | null;
+  semester: number | null;
+  approvalDate: string | null;
+  branch: string;
+  batch: number | null;
 }
 
 @Injectable()
@@ -60,6 +67,7 @@ export class CertificatesService {
     private readonly auditService: AuditService,
     private readonly rateLimiter: RateLimiterService,
     @Optional() private readonly rewards?: RewardsService,
+    @Optional() private readonly exports?: ExportsService,
   ) {}
 
   async listFacultyReviewers(studentId: string) {
@@ -111,8 +119,13 @@ export class CertificatesService {
       );
     }
 
-    const stuRes = await this.db.query<{ full_name: string; proctor_id: string | null }>(
-      `SELECT full_name, proctor_id FROM students WHERE user_id = $1`,
+    const stuRes = await this.db.query<{
+      full_name: string;
+      proctor_id: string | null;
+      current_semester: number;
+    }>(
+      `SELECT full_name, proctor_id, current_semester
+       FROM students WHERE user_id = $1`,
       [studentId],
     );
     const student = stuRes.rows[0];
@@ -120,17 +133,19 @@ export class CertificatesService {
       throw new NotFoundException('Student not found');
     }
 
-    const reviewerId = dto.reviewerId ?? student.proctor_id;
-    if (!reviewerId) {
-      throw new UnprocessableEntityException('Please select a faculty reviewer');
-    }
-
-    const facCheck = await this.db.query<{ user_id: string }>(
-      `SELECT f.user_id FROM faculty f JOIN users u ON u.id = f.user_id WHERE f.user_id = $1 AND u.status = 'active'`,
-      [reviewerId],
-    );
-    if (facCheck.rows.length === 0) {
-      throw new UnprocessableEntityException('Chosen reviewer must be an active faculty member');
+    const reviewerId = student.proctor_id;
+    if (reviewerId) {
+      const facCheck = await this.db.query<{ user_id: string }>(
+        `SELECT f.user_id FROM faculty f
+         JOIN users u ON u.id = f.user_id
+         WHERE f.user_id = $1 AND u.status = 'active'`,
+        [reviewerId],
+      );
+      if (facCheck.rows.length === 0) {
+        throw new UnprocessableEntityException(
+          'The assigned Proctor is not an active faculty member',
+        );
+      }
     }
 
     const stored = await this.storage.savePrivateFile(studentId, file);
@@ -140,9 +155,13 @@ export class CertificatesService {
     const insertRes = await this.db.query<{ id: string }>(
       `INSERT INTO certificates (
          student_id, reviewer_id, title, issuing_organization, submission_type, category, level, result,
-         issue_date, academic_year, file_key, file_mime, file_size, status
+         issue_date, academic_year, file_key, file_mime, file_size, status,
+         owned_by_proctor_id, assigned_proctor_at_submission, semester
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, 'pending')
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10,
+         $11, $12, $13, 'pending', $2, $2, $14
+       )
        RETURNING id`,
       [
         studentId,
@@ -158,18 +177,34 @@ export class CertificatesService {
         stored.fileKey,
         stored.mimeType,
         stored.sizeBytes,
+        student.current_semester,
       ],
     );
 
     const certId = insertRes.rows[0].id;
 
-    await this.notifications.create({
-      recipientId: reviewerId,
-      type: 'certificate_submitted',
-      title: 'New certificate pending review',
-      body: `${student.full_name} submitted "${dto.title.trim()}" for your approval.`,
-      referenceId: certId,
-    });
+    if (reviewerId) {
+      await this.notifications.create({
+        recipientId: reviewerId,
+        type: 'certificate_submitted',
+        title: 'New certificate pending review',
+        body: `${student.full_name} submitted "${dto.title.trim()}" for your approval.`,
+        referenceId: certId,
+      });
+    } else {
+      const admins = await this.db.query<{ id: string }>(
+        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
+      );
+      await this.notifications.createMany(
+        admins.rows.map((r) => r.id),
+        {
+          type: 'certificate_submitted',
+          title: 'Certificate submitted without an assigned Proctor',
+          body: `${student.full_name} submitted "${dto.title.trim()}". Assign or override ownership for review.`,
+          referenceId: certId,
+        },
+      );
+    }
 
     return { id: certId, status: 'pending', academicYear };
   }
@@ -189,15 +224,19 @@ export class CertificatesService {
     if (actor.role === 'admin') {
       return this.queryCertificates(`WHERE c.status = 'pending'`, []);
     }
-    return this.queryCertificates(`WHERE c.reviewer_id = $1 AND c.status = 'pending'`, [
-      actor.userId,
-    ]);
+    return this.queryCertificates(
+      `WHERE COALESCE(c.owned_by_proctor_id,c.reviewer_id) = $1
+       AND c.status = 'pending'`,
+      [actor.userId],
+    );
   }
 
   async listProcteesCertificates(facultyId: string): Promise<CertificateListRow[]> {
-    return this.queryCertificates(`WHERE s.proctor_id = $1 AND c.status <> 'withdrawn'`, [
-      facultyId,
-    ]);
+    return this.queryCertificates(
+      `WHERE COALESCE(c.owned_by_proctor_id,c.assigned_proctor_at_submission,c.reviewer_id) = $1
+       AND c.status <> 'withdrawn'`,
+      [facultyId],
+    );
   }
 
   async getCertificateDetails(certId: string, actor: AuthUser): Promise<CertificateListRow> {
@@ -211,9 +250,22 @@ export class CertificatesService {
       actor.role === 'admin' ||
       cert.studentId === actor.userId ||
       cert.reviewerId === actor.userId ||
-      cert.proctorId === actor.userId;
+      cert.proctorId === actor.userId ||
+      cert.ownedByProctorId === actor.userId;
 
-    if (!canView) {
+    let grantedAccess = false;
+    if (!canView && actor.role === 'faculty') {
+      const accessRes = await this.db.query<{ id: string }>(
+        `SELECT id FROM certificate_access_requests
+         WHERE certificate_id = $1
+           AND requester_id = $2
+           AND status = 'approved'`,
+        [certId, actor.userId],
+      );
+      grantedAccess = Boolean(accessRes.rows[0]);
+    }
+
+    if (!canView && !grantedAccess) {
       throw new ForbiddenException('You do not have permission to view this certificate');
     }
 
@@ -272,13 +324,15 @@ export class CertificatesService {
     const res = await this.db.query<{
       id: string;
       student_id: string;
-      reviewer_id: string;
+      reviewer_id: string | null;
+      owned_by_proctor_id: string | null;
       title: string;
       category: string;
       submission_type: 'certificate' | 'leetcode_screenshot';
       status: string;
     }>(
-      `SELECT id, student_id, reviewer_id, title, category, submission_type, status
+      `SELECT id, student_id, reviewer_id, owned_by_proctor_id,
+              title, category, submission_type, status
        FROM certificates
        WHERE id = $1`,
       [certId],
@@ -289,7 +343,8 @@ export class CertificatesService {
       throw new NotFoundException('Certificate not found');
     }
 
-    const isChosenReviewer = cert.reviewer_id === actor.userId;
+    const ownedBy = cert.owned_by_proctor_id ?? cert.reviewer_id;
+    const isChosenReviewer = ownedBy === actor.userId;
     const isAdmin = actor.role === 'admin';
     if (!isChosenReviewer && !isAdmin) {
       throw new ForbiddenException(
@@ -329,9 +384,23 @@ export class CertificatesService {
              reviewer_comment = $2,
              reviewed_by = $3,
              review_time = NOW(),
+             approval_date = CASE WHEN $1 = 'approved' THEN NOW() ELSE approval_date END,
              updated_at = NOW()
          WHERE id = $4`,
         [dto.decision, comment || null, actor.userId, certId],
+      );
+      await client.query(
+        `INSERT INTO certificate_verification_history (
+          certificate_id, previous_status, new_status, action_by, comment, admin_override
+        ) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [
+          certId,
+          cert.status,
+          dto.decision,
+          actor.userId,
+          comment,
+          isAdmin,
+        ],
       );
 
       if (cert.submission_type === 'leetcode_screenshot' && dto.decision === 'approved') {
@@ -350,27 +419,31 @@ export class CertificatesService {
     });
 
     const isOverride = isAdmin && (cert.status !== 'pending' || !isChosenReviewer);
-    await this.auditService.log({
-      actorId: actor.userId,
-      action: isOverride ? 'admin_override_certificate' : `certificate_${dto.decision}`,
-      entity: 'certificates',
-      entityId: certId,
-      metadata: {
-        previousStatus: cert.status,
-        newStatus: dto.decision,
-        submissionType: cert.submission_type,
-      },
-    });
+    await this.auditService
+      .log({
+        actorId: actor.userId,
+        action: isOverride ? 'admin_override_certificate' : `certificate_${dto.decision}`,
+        entity: 'certificates',
+        entityId: certId,
+        metadata: {
+          previousStatus: cert.status,
+          newStatus: dto.decision,
+          submissionType: cert.submission_type,
+        },
+      })
+      .catch(() => undefined);
 
-    await this.notifications.create({
-      recipientId: cert.student_id,
-      type: 'certificate_decision',
-      title: `Certificate ${dto.decision}`,
-      body: comment
-        ? `"${cert.title}" was ${dto.decision}: ${comment}`
-        : `"${cert.title}" was ${dto.decision}.`,
-      referenceId: certId,
-    });
+    await this.notifications
+      .create({
+        recipientId: cert.student_id,
+        type: 'certificate_decision',
+        title: `Certificate ${dto.decision}`,
+        body: comment
+          ? `"${cert.title}" was ${dto.decision}: ${comment}`
+          : `"${cert.title}" was ${dto.decision}.`,
+        referenceId: certId,
+      })
+      .catch(() => false);
 
     if (dto.decision === 'approved' && cert.submission_type === 'certificate' && this.rewards) {
       let coinAmount: number = PLATFORM_CONFIG.coins.approvedCert;
@@ -437,6 +510,364 @@ export class CertificatesService {
     }
   }
 
+  async searchCertificatesForAccess(actor: AuthUser, search: string) {
+    if (actor.role !== 'faculty') {
+      throw new ForbiddenException('Only faculty may search for certificate access');
+    }
+    const term = `%${search.trim()}%`;
+    return this.queryCertificates(
+      `WHERE c.status <> 'withdrawn'
+       AND (
+         s.full_name ILIKE $1
+         OR s.usn ILIKE $1
+         OR c.title ILIKE $1
+       )
+       AND COALESCE(c.owned_by_proctor_id,c.reviewer_id) <> $2
+      `,
+      [term, actor.userId],
+    );
+  }
+
+  async requestCertificateAccess(
+    requester: AuthUser,
+    certificateId: string,
+    reason: string,
+  ) {
+    if (requester.role !== 'faculty') {
+      throw new ForbiddenException('Only faculty members can request certificate access');
+    }
+    const certRes = await this.db.query<{
+      id: string;
+      reviewer_id: string | null;
+      owned_by_proctor_id: string | null;
+      title: string;
+    }>(
+      `SELECT id, reviewer_id, owned_by_proctor_id, title
+       FROM certificates WHERE id = $1`,
+      [certificateId],
+    );
+    const cert = certRes.rows[0];
+    if (!cert) throw new NotFoundException('Certificate not found');
+    const ownerId = cert.owned_by_proctor_id ?? cert.reviewer_id;
+    if (!ownerId) throw new UnprocessableEntityException('Certificate has no assigned Proctor');
+    if (ownerId === requester.userId) {
+      throw new UnprocessableEntityException('You already own or can access this certificate');
+    }
+    await this.db.query(
+      `INSERT INTO certificate_access_requests (
+        certificate_id, requester_id, assigned_proctor_id, status, reason
+      ) VALUES ($1,$2,$3,'pending',$4)
+      ON CONFLICT (certificate_id, requester_id)
+      DO UPDATE SET status='pending', reason=EXCLUDED.reason,
+                    response_comment='', reviewed_by=NULL,
+                    reviewed_at=NULL, requested_at=NOW()`,
+      [certificateId, requester.userId, ownerId, reason.trim()],
+    );
+    await this.notifications.create({
+      recipientId: ownerId,
+      type: 'certificate_access_requested',
+      title: 'Certificate access request',
+      body: `A faculty member requested access to "${cert.title}".`,
+      referenceId: certificateId,
+    });
+    await this.auditService.log({
+      actorId: requester.userId,
+      action: 'certificate_access_requested',
+      entity: 'certificates',
+      entityId: certificateId,
+      metadata: { assignedProctorId: ownerId },
+    });
+    return { message: 'Certificate access request submitted' };
+  }
+
+  async listCertificateAccessRequests(actor: AuthUser) {
+    const where =
+      actor.role === 'admin'
+        ? ''
+        : actor.role === 'faculty'
+          ? `WHERE r.assigned_proctor_id = $1 OR r.requester_id = $1`
+          : `WHERE r.requester_id = $1`;
+    const params =
+      actor.role === 'student' || actor.role === 'faculty'
+        ? [actor.userId]
+        : [];
+    const res = await this.db.query<{
+      id: string;
+      certificate_id: string;
+      requester_id: string;
+      assigned_proctor_id: string | null;
+      status: string;
+      reason: string;
+      response_comment: string;
+      requested_at: string;
+      reviewed_at: string | null;
+      certificate_title: string;
+      requester_name: string;
+      student_id: string;
+      student_name: string;
+      usn: string;
+      assigned_proctor_name: string | null;
+    }>(
+      `SELECT r.*, c.title AS certificate_title,
+             COALESCE(f.full_name,u.email) AS requester_name,
+             s.user_id AS student_id, s.full_name AS student_name, s.usn,
+             pf.full_name AS assigned_proctor_name
+       FROM certificate_access_requests r
+       JOIN certificates c ON c.id=r.certificate_id
+      JOIN students s ON s.user_id=c.student_id
+       JOIN users u ON u.id=r.requester_id
+       LEFT JOIN faculty f ON f.user_id=r.requester_id
+      LEFT JOIN faculty pf ON pf.user_id=r.assigned_proctor_id
+       ${where}
+       ORDER BY r.requested_at DESC`,
+      params,
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      certificateId: r.certificate_id,
+      requesterId: r.requester_id,
+      requesterName: r.requester_name,
+      assignedProctorId: r.assigned_proctor_id,
+      certificateTitle: r.certificate_title,
+      status: r.status,
+      reason: r.reason,
+      responseComment: r.response_comment,
+      requestedAt: r.requested_at,
+      reviewedAt: r.reviewed_at,
+      studentId: r.student_id,
+      studentName: r.student_name,
+      usn: r.usn,
+      assignedProctorName: r.assigned_proctor_name,
+    }));
+  }
+
+  async decideCertificateAccess(
+    actor: AuthUser,
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    comment: string,
+  ) {
+    const res = await this.db.query<{
+      id: string;
+      certificate_id: string;
+      requester_id: string;
+      assigned_proctor_id: string | null;
+      status: string;
+    }>(
+      `SELECT * FROM certificate_access_requests WHERE id=$1`,
+      [requestId],
+    );
+    const request = res.rows[0];
+    if (!request) throw new NotFoundException('Certificate access request not found');
+    if (actor.role !== 'admin' && request.assigned_proctor_id !== actor.userId) {
+      throw new ForbiddenException('Only the assigned Proctor or Admin can decide this request');
+    }
+    if (request.status !== 'pending') {
+      throw new UnprocessableEntityException('This access request was already reviewed');
+    }
+    await this.db.query(
+      `UPDATE certificate_access_requests
+       SET status=$1,response_comment=$2,reviewed_by=$3,reviewed_at=NOW()
+       WHERE id=$4`,
+      [decision, comment.trim(), actor.userId, requestId],
+    );
+    await this.notifications.create({
+      recipientId: request.requester_id,
+      type: 'certificate_access_decision',
+      title: `Certificate access ${decision}`,
+      body: comment.trim()
+        ? `Your certificate access request was ${decision}: ${comment.trim()}`
+        : `Your certificate access request was ${decision}.`,
+      referenceId: request.certificate_id,
+    });
+    await this.auditService.log({
+      actorId: actor.userId,
+      action: `certificate_access_${decision}`,
+      entity: 'certificate_access_requests',
+      entityId: requestId,
+      metadata: {
+        certificateId: request.certificate_id,
+        requesterId: request.requester_id,
+        adminOverride: actor.role === 'admin',
+      },
+    });
+    return { message: `Certificate access ${decision}` };
+  }
+
+  async listAdminCertificateRepository(filters: {
+    branch?: string;
+    batch?: string;
+    semester?: string;
+    proctor?: string;
+    student?: string;
+    category?: string;
+    status?: string;
+    search?: string;
+  }) {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (filters.branch) {
+      params.push(filters.branch);
+      conditions.push(`d.code = $${params.length}`);
+    }
+    if (filters.batch) {
+      params.push(Number(filters.batch));
+      conditions.push(`s.batch = $${params.length}`);
+    }
+    if (filters.semester) {
+      params.push(Number(filters.semester));
+      conditions.push(`c.semester = $${params.length}`);
+    }
+    if (filters.proctor) {
+      params.push(`%${filters.proctor}%`);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(pf.full_name ILIKE ${p} OR COALESCE(c.owned_by_proctor_id::text,'') ILIKE ${p})`,
+      );
+    }
+    if (filters.student) {
+      params.push(`%${filters.student}%`);
+      const p = `$${params.length}`;
+      conditions.push(`(s.full_name ILIKE ${p} OR s.usn ILIKE ${p})`);
+    }
+    if (filters.category) {
+      params.push(filters.category);
+      conditions.push(`c.category = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status);
+      conditions.push(`c.status = $${params.length}`);
+    }
+    if (filters.search) {
+      params.push(`%${filters.search}%`);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(s.full_name ILIKE ${p} OR s.usn ILIKE ${p} OR c.title ILIKE ${p} OR pf.full_name ILIKE ${p})`,
+      );
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    return this.queryCertificates(where, params);
+  }
+
+  async getCertificateVerificationHistory(certId: string, actor: AuthUser) {
+    await this.getCertificateDetails(certId, actor);
+    const res = await this.db.query<{
+      id: string;
+      previous_status: string | null;
+      new_status: string;
+      action_by: string | null;
+      comment: string;
+      admin_override: boolean;
+      created_at: string;
+      actor_name: string | null;
+    }>(
+      `SELECT h.*, COALESCE(u.email,f.full_name) AS actor_name
+       FROM certificate_verification_history h
+       LEFT JOIN users u ON u.id=h.action_by
+       LEFT JOIN faculty f ON f.user_id=h.action_by
+       WHERE h.certificate_id=$1
+       ORDER BY h.created_at ASC`,
+      [certId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      previousStatus: r.previous_status,
+      newStatus: r.new_status,
+      actionBy: r.action_by,
+      actorName: r.actor_name,
+      comment: r.comment,
+      adminOverride: r.admin_override,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async exportAdminCertificateRepository(
+    filters: {
+      branch?: string;
+      batch?: string;
+      semester?: string;
+      proctor?: string;
+      student?: string;
+      category?: string;
+      status?: string;
+      search?: string;
+    },
+    format: 'xlsx' | 'csv',
+  ) {
+    const certificates = await this.listAdminCertificateRepository(filters);
+    const rows = certificates.map((c) => ({
+      studentName: c.studentName,
+      usn: c.studentUsn,
+      branch: c.branch,
+      batch: c.batch,
+      semester: c.semester,
+      proctorName: c.reviewerName,
+      title: c.title,
+      category: c.category,
+      status: c.status,
+      submittedAt: c.uploadedAt,
+      approvalDate: c.approvalDate,
+    }));
+    if (format === 'xlsx' && this.exports) {
+      const buffer = await this.exports.buildExcelBuffer(
+        'Certificate Repository',
+        [
+          { header: 'Student Name', key: 'studentName', width: 24 },
+          { header: 'USN', key: 'usn', width: 16 },
+          { header: 'Branch', key: 'branch', width: 16 },
+          { header: 'Batch', key: 'batch', width: 12 },
+          { header: 'Semester', key: 'semester', width: 12 },
+          { header: 'Assigned Proctor', key: 'proctorName', width: 24 },
+          { header: 'Certificate', key: 'title', width: 24 },
+          { header: 'Category', key: 'category', width: 18 },
+          { header: 'Status', key: 'status', width: 14 },
+          { header: 'Submission Date', key: 'submittedAt', width: 22 },
+          { header: 'Approval Date', key: 'approvalDate', width: 22 },
+        ],
+        rows,
+      );
+      return {
+        buffer,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        filename: 'certificate-repository.xlsx',
+      };
+    }
+    const keys = [
+      'studentName',
+      'usn',
+      'branch',
+      'batch',
+      'semester',
+      'proctorName',
+      'title',
+      'category',
+      'status',
+      'submittedAt',
+      'approvalDate',
+    ];
+    const headers = [
+      'Student Name',
+      'USN',
+      'Branch',
+      'Batch',
+      'Semester',
+      'Assigned Proctor',
+      'Certificate',
+      'Category',
+      'Status',
+      'Submission Date',
+      'Approval Date',
+    ];
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [
+      headers.map(escape).join(','),
+      ...rows.map((row) =>
+        keys.map((key) => escape((row as Record<string, unknown>)[key])).join(','),
+      ),
+    ].join('\n');
+    return { buffer: Buffer.from(csv), mimeType: 'text/csv', filename: 'certificate-repository.csv' };
+  }
+
   async getSignedDownloadUrl(
     certId: string,
     actor: AuthUser,
@@ -444,11 +875,13 @@ export class CertificatesService {
     const res = await this.db.query<{
       id: string;
       student_id: string;
-      reviewer_id: string;
+      reviewer_id: string | null;
       proctor_id: string | null;
+      owned_by_proctor_id: string | null;
       file_key: string;
     }>(
-      `SELECT c.id, c.student_id, c.reviewer_id, s.proctor_id, c.file_key
+      `SELECT c.id, c.student_id, c.reviewer_id, s.proctor_id,
+              c.owned_by_proctor_id, c.file_key
        FROM certificates c
        JOIN students s ON s.user_id = c.student_id
        WHERE c.id = $1`,
@@ -463,9 +896,21 @@ export class CertificatesService {
       actor.role === 'admin' ||
       cert.student_id === actor.userId ||
       cert.reviewer_id === actor.userId ||
-      cert.proctor_id === actor.userId;
+      cert.proctor_id === actor.userId ||
+      cert.owned_by_proctor_id === actor.userId;
 
-    if (!allowed) {
+    let grantedAccess = false;
+    if (!allowed && actor.role === 'faculty') {
+      const accessRes = await this.db.query<{ id: string }>(
+        `SELECT id FROM certificate_access_requests
+         WHERE certificate_id = $1
+           AND requester_id = $2
+           AND status = 'approved'`,
+        [certId, actor.userId],
+      );
+      grantedAccess = Boolean(accessRes.rows[0]);
+    }
+    if (!allowed && !grantedAccess) {
       throw new ForbiddenException('You do not have access to this certificate file');
     }
 
@@ -508,8 +953,8 @@ export class CertificatesService {
       student_name: string;
       student_usn: string;
       proctor_id: string | null;
-      reviewer_id: string;
-      reviewer_name: string;
+      reviewer_id: string | null;
+      reviewer_name: string | null;
       title: string;
       issuing_organization: string;
       submission_type: 'certificate' | 'leetcode_screenshot';
@@ -524,16 +969,26 @@ export class CertificatesService {
       reviewer_comment: string | null;
       review_time: string | null;
       uploaded_at: string;
+      owned_by_proctor_id: string | null;
+      assigned_proctor_at_submission: string | null;
+      semester: number | null;
+      approval_date: string | null;
+      branch: string;
+      batch: number | null;
     }>(
       `SELECT c.id, c.student_id, s.full_name AS student_name, s.usn AS student_usn, s.proctor_id,
               c.reviewer_id, rf.full_name AS reviewer_name, c.title,
               COALESCE(c.issuing_organization, '') AS issuing_organization, c.submission_type,
               c.category, c.level, c.result, TO_CHAR(c.issue_date, 'YYYY-MM-DD') AS issue_date,
               c.academic_year, c.file_mime, c.file_size, c.status, c.reviewer_comment,
-              c.review_time, c.uploaded_at
+              c.review_time, c.uploaded_at,
+              c.owned_by_proctor_id, c.assigned_proctor_at_submission, c.semester,
+              c.approval_date, d.code AS branch, s.batch
        FROM certificates c
        JOIN students s ON s.user_id = c.student_id
-       JOIN faculty rf ON rf.user_id = c.reviewer_id
+       JOIN departments d ON d.id = s.department_id
+       LEFT JOIN faculty rf ON rf.user_id = c.reviewer_id
+       LEFT JOIN faculty pf ON pf.user_id = COALESCE(c.owned_by_proctor_id,c.reviewer_id)
        ${whereClause}
        ORDER BY c.uploaded_at DESC`,
       params,
@@ -546,7 +1001,7 @@ export class CertificatesService {
       studentUsn: r.student_usn,
       proctorId: r.proctor_id,
       reviewerId: r.reviewer_id,
-      reviewerName: r.reviewer_name,
+      reviewerName: r.reviewer_name ?? null,
       title: r.title,
       issuingOrganization: r.issuing_organization,
       submissionType: r.submission_type,
@@ -561,6 +1016,12 @@ export class CertificatesService {
       reviewerComment: r.reviewer_comment,
       reviewTime: r.review_time,
       uploadedAt: r.uploaded_at,
+      ownedByProctorId: r.owned_by_proctor_id,
+      assignedProctorAtSubmission: r.assigned_proctor_at_submission,
+      semester: r.semester,
+      approvalDate: r.approval_date,
+      branch: r.branch,
+      batch: r.batch,
     }));
   }
 }

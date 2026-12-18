@@ -73,8 +73,8 @@ export class StudentService {
       active_backlogs: number;
       cgpa_verified_at: string | null;
       active_backlogs_verified_at: string | null;
-      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+      cgpa_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+      active_backlogs_verification_status: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
       cgpa_submitted_at: string | null;
       active_backlogs_submitted_at: string | null;
       cgpa_verification_remark: string;

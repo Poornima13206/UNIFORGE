@@ -107,10 +107,32 @@ interface AttemptHistory {
   submitted_at: string | null;
 }
 
+interface ManagedQuiz {
+  id: string;
+  title: string;
+  subject: string;
+  description: string;
+  instructions: string;
+  durationMinutes: number;
+  startAt: string;
+  endAt: string;
+  totalMarks: number;
+  passingMarks: number;
+  maxAttempts: number;
+  status: 'upcoming' | 'active' | 'completed' | 'missed';
+  attemptStatus: string;
+  attemptCount: number;
+  latestMarks: number | null;
+  submittedAt: string | null;
+  resultsReleased: boolean;
+  facultyName: string;
+}
+
 export default function StudentQuizzesPage() {
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [weakData, setWeakData] = useState<WeakTopicsData | null>(null);
   const [attempts, setAttempts] = useState<AttemptHistory[]>([]);
+  const [managedQuizzes, setManagedQuizzes] = useState<ManagedQuiz[]>([]);
   const [subject, setSubject] = useState<QuizSubject>('OS');
   const [mode, setMode] = useState<'practice' | 'timed_test'>('practice');
   const [active, setActive] = useState<ActiveAttempt | null>(null);
@@ -121,18 +143,39 @@ export default function StudentQuizzesPage() {
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [managedActive, setManagedActive] = useState<{
+    attemptId: string;
+    expiresAt: string;
+    answers: Record<string, unknown>;
+    quiz: {
+      id: string;
+      title: string;
+      instructions: string;
+      totalMarks: number;
+      questions: Array<{
+        id: string;
+        position: number;
+        questionType: 'mcq' | 'multiple_select' | 'true_false' | 'short_answer';
+        questionText: string;
+        options: string[];
+        marks: number;
+      }>;
+    };
+  } | null>(null);
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
     try {
-      const [tRes, wRes, aRes] = await Promise.all([
+      const [tRes, wRes, aRes, mRes] = await Promise.all([
         apiFetch<TopicOption[]>('/quiz/topics'),
         apiFetch<WeakTopicsData>('/weak-topics/me'),
         apiFetch<AttemptHistory[]>('/quiz/attempts/me'),
+        apiFetch<ManagedQuiz[]>('/quiz/student/managed'),
       ]);
       setTopics(tRes);
       setWeakData(wRes);
       setAttempts(aRes);
+      setManagedQuizzes(mRes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load quizzes');
     } finally {
@@ -160,6 +203,29 @@ export default function StudentQuizzesPage() {
     const timer = window.setInterval(updateTimer, 1000);
     return () => window.clearInterval(timer);
   }, [active]);
+
+  useEffect(() => {
+    if (!managedActive) return;
+    const expire = () => {
+      if (Date.now() >= new Date(managedActive.expiresAt).getTime()) {
+        void apiFetch(
+          `/quiz/student/managed/attempts/${managedActive.attemptId}/submit`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              answers: managedActive.answers ?? {},
+              timeTakenSeconds: 0,
+            }),
+          },
+        ).finally(() => {
+          setManagedActive(null);
+          void loadInitial();
+        });
+      }
+    };
+    const timer = window.setInterval(expire, 1000);
+    return () => window.clearInterval(timer);
+  }, [managedActive, loadInitial]);
 
   const onStart = async (chosenSubject?: QuizSubject) => {
     const targetSubject = chosenSubject ?? subject;
@@ -202,6 +268,55 @@ export default function StudentQuizzesPage() {
     }
   };
 
+  const startManagedQuiz = async (quiz: ManagedQuiz) => {
+    setError(null);
+    try {
+      const detail = await apiFetch<{
+        attemptId: string;
+        expiresAt: string;
+        answers: Record<string, unknown>;
+        quiz: typeof managedActive extends null ? never : NonNullable<typeof managedActive>['quiz'];
+      }>(`/quiz/student/managed/${quiz.id}/start`, { method: 'POST' });
+      setManagedActive(detail);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not start quiz');
+    }
+  };
+
+  const saveManagedAnswers = async (answers: Record<string, unknown>) => {
+    if (!managedActive) return;
+    await apiFetch(`/quiz/student/managed/attempts/${managedActive.attemptId}/answers`, {
+      method: 'PATCH',
+      body: JSON.stringify({ answers }),
+    }).catch(() => undefined);
+  };
+
+  const setManagedAnswer = (questionId: string, answer: unknown) => {
+    if (!managedActive) return;
+    const next = { ...(managedActive.answers ?? {}), [questionId]: answer };
+    const updated = { ...managedActive, answers: next };
+    setManagedActive(updated);
+    void saveManagedAnswers(next);
+  };
+
+  const submitManagedQuiz = async () => {
+    if (!managedActive) return;
+    setError(null);
+    try {
+      await apiFetch(`/quiz/student/managed/attempts/${managedActive.attemptId}/submit`, {
+        method: 'POST',
+        body: JSON.stringify({
+          answers: managedActive.answers ?? {},
+          timeTakenSeconds: 0,
+        }),
+      });
+      setManagedActive(null);
+      await loadInitial();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Quiz submission failed');
+    }
+  };
+
   const currentQuestion = active?.questions[currentIdx];
   const answeredCount = active
     ? active.questions.filter((q) => answers[q.id] !== undefined).length
@@ -220,6 +335,148 @@ export default function StudentQuizzesPage() {
         {error && <ErrorBanner message={error} onRetry={() => void loadInitial()} />}
 
         {loading && <LoadingSkeleton rows={2} />}
+
+        {!loading && !managedActive && (
+          <SectionCard>
+            <h2 className="text-base font-bold text-ink">Assigned Quizzes</h2>
+            {managedQuizzes.length === 0 ? (
+              <p className="mt-3 text-sm text-muted">No assigned quizzes yet.</p>
+            ) : (
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                {managedQuizzes.map((quiz) => (
+                  <div key={quiz.id} className="rounded-xl border border-border bg-subtle p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs text-muted">{quiz.subject} · {quiz.facultyName}</p>
+                        <h3 className="mt-1 font-bold text-ink">{quiz.title}</h3>
+                      </div>
+                      <StatusBadge tone={quiz.status === 'active' ? 'approved' : 'neutral'}>
+                        {quiz.status.toUpperCase()}
+                      </StatusBadge>
+                    </div>
+                    <p className="mt-2 text-xs text-muted">
+                      {quiz.totalMarks} marks · {quiz.durationMinutes} minutes · Attempts {quiz.attemptCount}/{quiz.maxAttempts}
+                    </p>
+                    <p className="mt-1 text-xs text-muted">
+                      {new Date(quiz.startAt).toLocaleString()} — {new Date(quiz.endAt).toLocaleString()}
+                    </p>
+                    {quiz.resultsReleased && quiz.latestMarks !== null ? (
+                      <p className="mt-2 text-xs font-semibold text-primary">
+                        Published result: {quiz.latestMarks}/{quiz.totalMarks}
+                      </p>
+                    ) : quiz.status === 'completed' ? (
+                      <p className="mt-2 text-xs font-semibold text-status-medium">Results pending</p>
+                    ) : null}
+                    {quiz.status === 'active' && quiz.attemptCount < quiz.maxAttempts && (
+                      <button
+                        type="button"
+                        onClick={() => void startManagedQuiz(quiz)}
+                        className="mt-3 inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Start Quiz
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+        )}
+
+        {managedActive && (
+          <SectionCard>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-ink">{managedActive.quiz.title}</h2>
+                <p className="mt-1 text-xs text-muted">{managedActive.quiz.instructions}</p>
+              </div>
+              <StatusBadge tone="pending">Attempt In Progress</StatusBadge>
+            </div>
+            <div className="mt-4 space-y-4">
+              {managedActive.quiz.questions.map((question) => (
+                <div key={question.id} className="rounded-xl border border-border bg-subtle p-4">
+                  <p className="text-sm font-semibold text-ink">
+                    {question.position}. {question.questionText} <span className="text-xs text-muted">({question.marks} marks)</span>
+                  </p>
+                  {question.questionType === 'mcq' && (
+                    <div className="mt-3 space-y-2">
+                      {question.options.map((option) => (
+                        <label key={option} className="flex items-center gap-2 text-xs text-ink">
+                          <input
+                            type="radio"
+                            name={question.id}
+                            checked={managedActive.answers[question.id] === option}
+                            onChange={() => setManagedAnswer(question.id, option)}
+                          />
+                          {option}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {question.questionType === 'multiple_select' && (
+                    <div className="mt-3 space-y-2">
+                      {question.options.map((option) => {
+                        const current = Array.isArray(managedActive.answers[question.id])
+                          ? (managedActive.answers[question.id] as string[])
+                          : [];
+                        const checked = current.includes(option);
+                        return (
+                          <label key={option} className="flex items-center gap-2 text-xs text-ink">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setManagedAnswer(
+                                  question.id,
+                                  checked
+                                    ? current.filter((value) => value !== option)
+                                    : [...current, option],
+                                )
+                              }
+                            />
+                            {option}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {question.questionType === 'true_false' && (
+                    <div className="mt-3 flex gap-4 text-xs">
+                      {['True', 'False'].map((option) => (
+                        <label key={option} className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name={question.id}
+                            checked={managedActive.answers[question.id] === option}
+                            onChange={() => setManagedAnswer(question.id, option)}
+                          />
+                          {option}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {question.questionType === 'short_answer' && (
+                    <textarea
+                      rows={3}
+                      value={String(managedActive.answers[question.id] ?? '')}
+                      onChange={(event) => setManagedAnswer(question.id, event.target.value)}
+                      className="mt-3 w-full rounded-xl border border-border bg-card px-3 py-2 text-sm"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void submitManagedQuiz()}
+              className="mt-4 inline-flex items-center gap-1 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-white"
+            >
+              <Send className="h-4 w-4" />
+              Submit Quiz
+            </button>
+          </SectionCard>
+        )}
 
         {/* Subject Grid & Mode Config */}
         {!loading && !active && (

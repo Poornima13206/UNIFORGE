@@ -27,6 +27,7 @@ import {
   SuccessBanner,
 } from '@/components/ui/UniforgeUI';
 import { ApiError, apiFetch } from '@/lib/api';
+import { useAuth } from '@/components/AuthProvider';
 
 interface NotificationItem {
   id: string;
@@ -48,7 +49,15 @@ const CATEGORY_GROUPS: Array<{
     label: 'Connections',
     matches: (t) => t === 'connection_request' || t === 'connection_accepted',
   },
-  { id: 'quizzes', label: 'Quizzes', matches: (t) => t === 'quiz_result' },
+  {
+    id: 'quizzes',
+    label: 'Quizzes',
+    matches: (t) =>
+      t === 'quiz_result' ||
+      t === 'quiz_published' ||
+      t === 'quiz_submitted' ||
+      t === 'quiz_results_published',
+  },
   {
     id: 'rewards',
     label: 'Coins, Badges & Unlocks',
@@ -59,8 +68,11 @@ const CATEGORY_GROUPS: Array<{
   { id: 'contests', label: 'Contests', matches: (t) => t === 'contest_upcoming' },
   {
     id: 'accounts',
-    label: 'Account Issues',
-    matches: (t) => t === 'account_issue' || t === 'proctor_alert',
+    label: 'Academic & Proctor',
+    matches: (t) =>
+      t === 'proctor_alert' ||
+      t === 'placement_status_changed' ||
+      t === 'placement_application_received',
   },
   {
     id: 'certificates',
@@ -102,6 +114,7 @@ function iconForType(type: string) {
 }
 
 export default function NotificationsPage() {
+  const { user } = useAuth();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [category, setCategory] = useState('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -149,7 +162,18 @@ export default function NotificationsPage() {
   };
 
   const unreadCount = useMemo(() => items.filter((i) => !i.is_read).length, [items]);
-  const activeGroup = CATEGORY_GROUPS.find((g) => g.id === category) ?? CATEGORY_GROUPS[0];
+  const categoryGroups = useMemo(
+    () =>
+      user?.role === 'faculty'
+        ? CATEGORY_GROUPS.filter(
+            (group) =>
+              !['rewards', 'roadmap'].includes(group.id),
+          )
+        : CATEGORY_GROUPS,
+    [user?.role],
+  );
+  const activeGroup =
+    categoryGroups.find((g) => g.id === category) ?? categoryGroups[0];
   const filtered = useMemo(
     () =>
       items.filter((n) => {
@@ -192,7 +216,7 @@ export default function NotificationsPage() {
         <SectionCard>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
-              {CATEGORY_GROUPS.map((g) => (
+              {categoryGroups.map((g) => (
                 <button
                   key={g.id}
                   type="button"

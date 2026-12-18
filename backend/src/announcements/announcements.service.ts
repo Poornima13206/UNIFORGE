@@ -27,6 +27,10 @@ export interface AnnouncementItem {
   targetType: 'everyone' | 'semester' | 'proctee_group';
   targetValue: string | null;
   createdAt: string;
+  category: string;
+  deadlineDate: string | null;
+  targetBatches: number[];
+  targetBranchIds: string[];
 }
 
 @Injectable()
@@ -35,6 +39,13 @@ export class AnnouncementsService {
     private readonly db: DatabaseService,
     private readonly notifications: NotificationsService,
   ) {}
+
+  async listDepartments() {
+    const res = await this.db.query<{ id: string; code: string; name: string }>(
+      `SELECT id, code, name FROM departments ORDER BY code ASC`,
+    );
+    return res.rows.map((r) => ({ id: r.id, code: r.code, name: r.name }));
+  }
 
   async create(actor: AuthUser, dto: CreateAnnouncementDto): Promise<{ id: string }> {
     const title = sanitizeAnnouncementText(dto.title);
@@ -64,8 +75,11 @@ export class AnnouncementsService {
     }
 
     const res = await this.db.query<{ id: string }>(
-      `INSERT INTO announcements (author_id, title, body, type, event_date, target_type, target_value)
-       VALUES ($1, $2, $3, $4, $5::date, $6, $7)
+      `INSERT INTO announcements (
+        author_id, title, body, type, event_date, target_type, target_value,
+        category, deadline_date, target_batches, target_branch_ids
+      )
+       VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9::date, $10::jsonb, $11::uuid[])
        RETURNING id`,
       [
         actor.userId,
@@ -75,11 +89,20 @@ export class AnnouncementsService {
         dto.type === 'event' ? dto.eventDate!.slice(0, 10) : null,
         dto.targetType,
         targetValue,
+        dto.category?.trim() || 'announcement',
+        dto.deadlineDate ? dto.deadlineDate.slice(0, 10) : null,
+        JSON.stringify(dto.targetBatches ?? []),
+        dto.targetBranchIds ?? [],
       ],
     );
 
     const announcementId = res.rows[0].id;
-    const recipientIds = await this.resolveTargetStudentIds(dto.targetType, targetValue);
+    const recipientIds = await this.resolveTargetStudentIds(
+      dto.targetType,
+      targetValue,
+      dto.targetBatches ?? [],
+      dto.targetBranchIds ?? [],
+    );
     await this.notifications.createMany(recipientIds, {
       type: 'announcement',
       title: dto.type === 'event' ? `Event: ${title}` : `Update: ${title}`,
@@ -92,8 +115,14 @@ export class AnnouncementsService {
 
   async listForUser(actor: AuthUser): Promise<AnnouncementItem[]> {
     if (actor.role === 'student') {
-      const stuRes = await this.db.query<{ current_semester: number; proctor_id: string | null }>(
-        `SELECT current_semester, proctor_id FROM students WHERE user_id = $1`,
+      const stuRes = await this.db.query<{
+        current_semester: number;
+        proctor_id: string | null;
+        batch: number;
+        department_id: string;
+      }>(
+        `SELECT current_semester, proctor_id, batch, department_id
+         FROM students WHERE user_id = $1`,
         [actor.userId],
       );
       const stu = stuRes.rows[0];
@@ -101,9 +130,17 @@ export class AnnouncementsService {
 
       return this.queryAnnouncements(
         `WHERE a.target_type = 'everyone'
+            AND (
+              COALESCE(jsonb_array_length(a.target_batches), 0) = 0
+              OR a.target_batches @> to_jsonb($2::int)
+            )
+            AND (
+              COALESCE(array_length(a.target_branch_ids, 1), 0) = 0
+              OR a.target_branch_ids @> ARRAY[$3::uuid]
+            )
             OR (a.target_type = 'semester' AND a.target_value = $1)
-            OR (a.target_type = 'proctee_group' AND a.target_value = $2)`,
-        [String(stu.current_semester), stu.proctor_id ?? ''],
+            OR (a.target_type = 'proctee_group' AND a.target_value = $4)`,
+        [String(stu.current_semester), stu.batch, stu.department_id, stu.proctor_id ?? ''],
       );
     }
 
@@ -138,9 +175,19 @@ export class AnnouncementsService {
            body = COALESCE($2, body),
            type = COALESCE($3, type),
            event_date = COALESCE($4::date, event_date),
+           category = COALESCE($5, category),
+           deadline_date = COALESCE($6::date, deadline_date),
            updated_at = NOW()
-       WHERE id = $5`,
-      [title, body, dto.type ?? null, dto.eventDate ? dto.eventDate.slice(0, 10) : null, id],
+       WHERE id = $7`,
+      [
+        title,
+        body,
+        dto.type ?? null,
+        dto.eventDate ? dto.eventDate.slice(0, 10) : null,
+        dto.category?.trim() ?? null,
+        dto.deadlineDate ? dto.deadlineDate.slice(0, 10) : null,
+        id,
+      ],
     );
   }
 
@@ -163,8 +210,30 @@ export class AnnouncementsService {
   private async resolveTargetStudentIds(
     targetType: 'everyone' | 'semester' | 'proctee_group',
     targetValue: string | null,
+    targetBatches: number[] = [],
+    targetBranchIds: string[] = [],
   ): Promise<string[]> {
     if (targetType === 'everyone') {
+      if (targetBatches.length > 0 || targetBranchIds.length > 0) {
+        const conditions: string[] = [`u.status = 'active'`];
+        const params: unknown[] = [];
+        if (targetBatches.length > 0) {
+          params.push(targetBatches);
+          conditions.push(`s.batch = ANY($${params.length})`);
+        }
+        if (targetBranchIds.length > 0) {
+          params.push(targetBranchIds);
+          conditions.push(`s.department_id = ANY($${params.length}::uuid[])`);
+        }
+        const res = await this.db.query<{ user_id: string }>(
+          `SELECT s.user_id
+           FROM students s
+           JOIN users u ON u.id = s.user_id
+           WHERE ${conditions.join(' AND ')}`,
+          params,
+        );
+        return res.rows.map((r) => r.user_id);
+      }
       const res = await this.db.query<{ user_id: string }>(
         `SELECT s.user_id FROM students s JOIN users u ON u.id = s.user_id WHERE u.status = 'active'`,
       );
@@ -205,10 +274,16 @@ export class AnnouncementsService {
       target_type: 'everyone' | 'semester' | 'proctee_group';
       target_value: string | null;
       created_at: string;
+      category: string;
+      deadline_date: string | null;
+      target_batches: number[];
+      target_branch_ids: string[];
     }>(
       `SELECT a.id, a.author_id, u.email AS author_email, a.title, a.body, a.type,
               TO_CHAR(a.event_date, 'YYYY-MM-DD') AS event_date,
-              a.target_type, a.target_value, a.created_at
+              a.target_type, a.target_value, a.created_at,
+              a.category, TO_CHAR(a.deadline_date, 'YYYY-MM-DD') AS deadline_date,
+              a.target_batches, a.target_branch_ids
        FROM announcements a
        JOIN users u ON u.id = a.author_id
        ${whereClause}
@@ -227,6 +302,10 @@ export class AnnouncementsService {
       targetType: r.target_type,
       targetValue: r.target_value,
       createdAt: r.created_at,
+      category: r.category ?? 'announcement',
+      deadlineDate: r.deadline_date,
+      targetBatches: Array.isArray(r.target_batches) ? r.target_batches : [],
+      targetBranchIds: Array.isArray(r.target_branch_ids) ? r.target_branch_ids : [],
     }));
   }
 

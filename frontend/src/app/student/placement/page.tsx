@@ -56,8 +56,8 @@ interface StudentProfile {
 interface PlacementProfileSubmission {
   cgpa: number | null;
   activeBacklogs: number;
-  cgpaStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
-  activeBacklogsStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected';
+  cgpaStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
+  activeBacklogsStatus: 'not_submitted' | 'pending' | 'verified' | 'rejected' | 'due';
   cgpaSubmittedAt: string | null;
   activeBacklogsSubmittedAt: string | null;
   cgpaRemark: string;
@@ -189,11 +189,13 @@ export default function StudentPlacementPage() {
     setError(null);
     setSuccess(null);
     try {
-      const res = await apiFetch<{ message: string }>('/placements/profile-submission', {
+      await apiFetch<{ message: string }>('/placements/profile-submission', {
         method: 'POST',
         body: JSON.stringify({ cgpa, activeBacklogs }),
       });
-      setSuccess(res.message);
+      setSuccess(
+        "Academic details submitted successfully. Waiting for your assigned Proctor's verification.",
+      );
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to submit placement profile');
@@ -341,11 +343,28 @@ export default function StudentPlacementPage() {
               </label>
               <button
                 type="button"
-                disabled={submittingProfile}
+                disabled={
+                  submittingProfile ||
+                  submission?.cgpaStatus === 'pending' ||
+                  submission?.activeBacklogsStatus === 'pending' ||
+                  (submission?.cgpaStatus === 'verified' &&
+                    submission?.activeBacklogsStatus === 'verified')
+                }
                 onClick={() => void submitProfileVerification()}
                 className="rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {submittingProfile ? 'Submitting...' : 'Submit for Verification'}
+                {submittingProfile
+                  ? 'Submitting...'
+                  : submission?.cgpaStatus === 'pending' ||
+                    submission?.activeBacklogsStatus === 'pending'
+                  ? 'Pending Proctor Verification'
+                  : submission?.cgpaStatus === 'verified' &&
+                    submission?.activeBacklogsStatus === 'verified'
+                  ? 'Verified Values Locked'
+                  : submission?.cgpaStatus === 'due' ||
+                    submission?.activeBacklogsStatus === 'due'
+                  ? 'Submit Re-verification'
+                  : 'Submit for Verification'}
               </button>
             </div>
           </SectionCard>

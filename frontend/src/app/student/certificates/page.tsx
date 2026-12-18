@@ -29,13 +29,6 @@ import {
 } from '@/components/ui/UniforgeUI';
 import { API_BASE_URL, ApiError, apiFetch } from '@/lib/api';
 
-interface Reviewer {
-  userId: string;
-  fullName: string;
-  designation: string;
-  departmentCode: string;
-}
-
 interface Certificate {
   id: string;
   title: string;
@@ -55,8 +48,6 @@ interface Certificate {
 
 export default function StudentCertificatesPage() {
   const [certs, setCerts] = useState<Certificate[]>([]);
-  const [reviewers, setReviewers] = useState<Reviewer[]>([]);
-  const [reviewerId, setReviewerId] = useState('');
   const [title, setTitle] = useState('');
   const [issuingOrganization, setIssuingOrganization] = useState('');
   const [submissionType, setSubmissionType] = useState<'certificate' | 'leetcode_screenshot'>(
@@ -78,14 +69,7 @@ export default function StudentCertificatesPage() {
     setLoading(true);
     setError(null);
     try {
-      const [revRes, certRes] = await Promise.all([
-        apiFetch<{ defaultProctorId: string | null; faculty: Reviewer[] }>(
-          '/certificates/reviewers',
-        ),
-        apiFetch<Certificate[]>('/certificates/me'),
-      ]);
-      setReviewers(revRes.faculty);
-      setReviewerId((prev) => prev || revRes.defaultProctorId || revRes.faculty[0]?.userId || '');
+      const certRes = await apiFetch<Certificate[]>('/certificates/me');
       setCerts(certRes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load certificates');
@@ -119,7 +103,6 @@ export default function StudentCertificatesPage() {
     formData.append('level', level);
     formData.append('result', result);
     formData.append('issueDate', issueDate);
-    if (reviewerId) formData.append('reviewerId', reviewerId);
     formData.append('file', file);
 
     try {
@@ -131,7 +114,7 @@ export default function StudentCertificatesPage() {
       setIssuingOrganization('');
       setFile(null);
       setShowUploadForm(false);
-      setMessage('Certificate uploaded and routed to your chosen faculty reviewer.');
+      setMessage('Certificate uploaded and routed to your assigned Proctor.');
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Upload failed');
@@ -289,21 +272,6 @@ export default function StudentCertificatesPage() {
                 >
                   <option value="certificate">Event / Course / Hackathon Certificate</option>
                   <option value="leetcode_screenshot">Manual LeetCode Screenshot Fallback</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-ink">Faculty Reviewer *</label>
-                <select
-                  value={reviewerId}
-                  onChange={(e) => setReviewerId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-border bg-canvas px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none"
-                >
-                  {reviewers.map((r) => (
-                    <option key={r.userId} value={r.userId}>
-                      {r.fullName} ({r.designation} · {r.departmentCode})
-                    </option>
-                  ))}
                 </select>
               </div>
 

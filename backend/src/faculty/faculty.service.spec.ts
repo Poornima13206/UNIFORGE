@@ -3,6 +3,24 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { daysBetweenIstDates, FacultyService } from './faculty.service';
 
 describe('FacultyService & Inactivity Alerts', () => {
+  it('returns the pending academic review count for the assigned Proctor', async () => {
+    const mockDb = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [{ user_id: 'fac-1', full_name: 'Dr. Proctor', designation: 'Professor', hod_flag: false, department_code: 'CSE', department_name: 'Computer Science' }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ pending_count: '0' }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ pending_count: '1' }] })
+        .mockResolvedValueOnce({ rows: [] }),
+    } as unknown as DatabaseService;
+    const service = new FacultyService(mockDb, {} as NotificationsService);
+    const dashboard = await service.getDashboard('fac-1');
+    expect(dashboard.pendingAcademicReviewCount).toBe(1);
+  });
+
   it('creates one alert after 3 weeks of inactivity and deduplicates repeated runs', async () => {
     expect(daysBetweenIstDates('2026-11-20', '2026-12-11')).toBe(21);
 

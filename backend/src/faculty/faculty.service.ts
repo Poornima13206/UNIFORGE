@@ -97,6 +97,33 @@ export class FacultyService {
       `SELECT COUNT(*) AS pending_count FROM certificates WHERE reviewer_id = $1 AND status = 'pending'`,
       [facultyId],
     );
+    await this.db.query(
+      `INSERT INTO academic_verification_requests (
+        student_id, proctor_id, cgpa, active_backlogs, status, submitted_at
+      )
+      SELECT s.user_id, s.proctor_id, s.cgpa, s.active_backlogs, 'pending', NOW()
+      FROM students s
+      WHERE s.proctor_id = $1
+        AND s.cgpa IS NOT NULL
+        AND (
+          s.cgpa_verification_status = 'pending'
+          OR s.active_backlogs_verification_status = 'pending'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM academic_verification_requests r
+          WHERE r.student_id = s.user_id AND r.status = 'pending'
+        )`,
+      [facultyId],
+    );
+    const academicQueueRes = await this.db.query<{ pending_count: string }>(
+      `SELECT COUNT(*) AS pending_count
+       FROM academic_verification_requests r
+       JOIN students s ON s.user_id = r.student_id
+       WHERE r.status = 'pending'
+         AND r.proctor_id = $1
+         AND s.proctor_id = $1`,
+      [facultyId],
+    );
 
     const alertsRes = await this.db.query<{
       id: string;
@@ -124,6 +151,7 @@ export class FacultyService {
         departmentName: faculty.department_name,
       },
       pendingReviewCount: Number(queueRes.rows[0]?.pending_count ?? 0),
+      pendingAcademicReviewCount: Number(academicQueueRes.rows[0]?.pending_count ?? 0),
       proctees: procteesRes.rows.map((p) => ({
         userId: p.user_id,
         usn: p.usn,

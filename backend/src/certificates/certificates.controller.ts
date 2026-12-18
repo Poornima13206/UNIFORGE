@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -22,11 +23,119 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { CertificatesService } from './certificates.service';
-import { CreateCertificateDto, ReviewCertificateDto } from './dto/certificates.dto';
+import {
+  CertificateAccessRequestDto,
+  CreateCertificateDto,
+  DecideCertificateAccessDto,
+  ReviewCertificateDto,
+} from './dto/certificates.dto';
 
 @Controller('certificates')
 export class CertificatesController {
   constructor(private readonly certificatesService: CertificatesService) {}
+
+  @Get(':id/history')
+  @UseGuards(JwtAuthGuard)
+  getCertificateHistory(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.certificatesService.getCertificateVerificationHistory(id, user);
+  }
+
+  @Get('repository')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  listRepository(
+    @Query('branch') branch?: string,
+    @Query('batch') batch?: string,
+    @Query('semester') semester?: string,
+    @Query('proctor') proctor?: string,
+    @Query('student') student?: string,
+    @Query('category') category?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.certificatesService.listAdminCertificateRepository({
+      branch,
+      batch,
+      semester,
+      proctor,
+      student,
+      category,
+      status,
+      search,
+    });
+  }
+
+  @Get('repository/export')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
+  async exportRepository(
+    @Res() res: Response,
+    @Query('format') format: 'xlsx' | 'csv' = 'xlsx',
+    @Query('branch') branch?: string,
+    @Query('batch') batch?: string,
+    @Query('semester') semester?: string,
+    @Query('proctor') proctor?: string,
+    @Query('student') student?: string,
+    @Query('category') category?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    const file = await this.certificatesService.exportAdminCertificateRepository(
+      { branch, batch, semester, proctor, student, category, status, search },
+      format,
+    );
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.send(file.buffer);
+  }
+
+  @Post(':id/access-request')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('faculty')
+  requestAccess(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CertificateAccessRequestDto,
+  ) {
+    return this.certificatesService.requestCertificateAccess(
+      user,
+      id,
+      dto.reason ?? '',
+    );
+  }
+
+  @Get('access-search')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('faculty')
+  searchForAccess(@Query('search') search: string, @CurrentUser() user: AuthUser) {
+    return this.certificatesService.searchCertificatesForAccess(user, search || '');
+  }
+
+  @Get('access-requests')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('faculty', 'admin')
+  listAccessRequests(@CurrentUser() user: AuthUser) {
+    return this.certificatesService.listCertificateAccessRequests(user);
+  }
+
+  @Patch('access-requests/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('faculty', 'admin')
+  decideAccess(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+    @Body() dto: DecideCertificateAccessDto,
+  ) {
+    return this.certificatesService.decideCertificateAccess(
+      user,
+      id,
+      dto.decision,
+      dto.comment ?? '',
+    );
+  }
 
   @Get('reviewers')
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -118,11 +227,15 @@ export class CertificatesController {
   async serveSignedFile(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('token') token: string,
+    @Query('download') download: string,
     @Res() res: Response,
   ) {
     const { buffer, mime } = await this.certificatesService.getFileBySignedToken(id, token);
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader(
+      'Content-Disposition',
+      download === '1' ? 'attachment' : 'inline',
+    );
     res.setHeader('Cache-Control', 'no-store');
     res.send(buffer);
   }

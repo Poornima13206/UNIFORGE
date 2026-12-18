@@ -15,6 +15,7 @@ interface FacultyDashboardData {
     departmentName: string;
   };
   pendingReviewCount: number;
+  pendingAcademicReviewCount: number;
   proctees: Array<{
     userId: string;
     usn: string;
@@ -46,6 +47,21 @@ interface CertQueueItem {
   reviewerName: string;
 }
 
+interface AcademicVerificationItem {
+  id: string;
+  studentId: string;
+  studentName: string;
+  usn: string;
+  branch: string;
+  batch: number;
+  cgpa: number;
+  activeBacklogs: number;
+  status: 'pending' | 'verified' | 'rejected' | 'due';
+  rejectionReason: string;
+  submittedAt: string;
+  reviewedAt: string | null;
+}
+
 export default function FacultyPortalPage() {
   const [dashboard, setDashboard] = useState<FacultyDashboardData | null>(null);
   const [queue, setQueue] = useState<CertQueueItem[]>([]);
@@ -54,34 +70,29 @@ export default function FacultyPortalPage() {
   const [manualCounts, setManualCounts] = useState<
     Record<string, { easy: string; medium: string; hard: string }>
   >({});
+  const [academicVerifications, setAcademicVerifications] = useState<
+    AcademicVerificationItem[]
+  >([]);
+  const [academicRejectReasons, setAcademicRejectReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const notifyForm = useForm<{ title: string; body: string }>();
-  const annForm = useForm<{
-    title: string;
-    body: string;
-    type: 'update' | 'event';
-    eventDate: string;
-    targetType: 'everyone' | 'semester' | 'proctee_group';
-    targetValue: string;
-  }>({
-    defaultValues: { type: 'update', targetType: 'proctee_group' },
-  });
-
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [dash, q, pc] = await Promise.all([
+      const [dash, q, pc, academic] = await Promise.all([
         apiFetch<FacultyDashboardData>('/faculty/dashboard'),
         apiFetch<CertQueueItem[]>('/certificates/queue'),
         apiFetch<CertQueueItem[]>('/certificates/proctees'),
+        apiFetch<AcademicVerificationItem[]>('/placements/academic-verifications'),
       ]);
       setDashboard(dash);
       setQueue(q);
       setProcteeCerts(pc);
+      setAcademicVerifications(academic);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load faculty portal');
     } finally {
@@ -119,6 +130,35 @@ export default function FacultyPortalPage() {
     }
   };
 
+  const onAcademicReview = async (
+    item: AcademicVerificationItem,
+    decision: 'approved' | 'rejected',
+  ) => {
+    setFeedback(null);
+    setError(null);
+    try {
+      await apiFetch(`/placements/academic-verifications/${item.id}/review`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          decision,
+          rejectionReason: academicRejectReasons[item.id] ?? '',
+        }),
+      });
+      setFeedback(
+        decision === 'approved'
+          ? `Verified academic details for ${item.studentName}.`
+          : `Requested correction for ${item.studentName}.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to review academic verification',
+      );
+    }
+  };
+
   const onNotifyProctees = async (values: { title: string; body: string }) => {
     setFeedback(null);
     setError(null);
@@ -131,32 +171,6 @@ export default function FacultyPortalPage() {
       setFeedback(`Sent notification to ${res.sent} proctee(s).`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to notify proctees');
-    }
-  };
-
-  const onPostAnnouncement = async (values: {
-    title: string;
-    body: string;
-    type: 'update' | 'event';
-    eventDate: string;
-    targetType: 'everyone' | 'semester' | 'proctee_group';
-    targetValue: string;
-  }) => {
-    setFeedback(null);
-    setError(null);
-    try {
-      await apiFetch('/announcements', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...values,
-          eventDate: values.type === 'event' ? values.eventDate : null,
-          targetValue: values.targetType === 'semester' ? values.targetValue : null,
-        }),
-      });
-      annForm.reset({ type: 'update', targetType: 'proctee_group', title: '', body: '' });
-      setFeedback('Announcement published.');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to publish announcement');
     }
   };
 
@@ -215,7 +229,7 @@ export default function FacultyPortalPage() {
                 <div className="rounded-lg border border-border bg-canvas p-4">
                   <p className="text-xs text-muted">Pending Reviews Assigned to You</p>
                   <p className="mt-1 font-mono text-2xl font-semibold text-primary">
-                    {dashboard.pendingReviewCount}
+                    {dashboard.pendingAcademicReviewCount}
                   </p>
                 </div>
                 <div className="rounded-lg border border-border bg-canvas p-4">
@@ -338,6 +352,78 @@ export default function FacultyPortalPage() {
             </section>
 
             <section className="rounded-xl border border-border bg-card p-6">
+              <h2 className="text-lg font-semibold text-ink">Academic Verification</h2>
+              {academicVerifications.length === 0 ? (
+                <p className="mt-3 text-sm text-muted">
+                  No assigned academic verification requests.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {academicVerifications.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-border bg-canvas p-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-ink">
+                            {item.studentName} · {item.usn}
+                          </p>
+                          <p className="mt-1 text-xs text-muted">
+                            {item.branch} · Batch {item.batch}
+                          </p>
+                          <p className="mt-1 text-xs text-muted">
+                            CGPA {item.cgpa.toFixed(2)} · Active backlogs {item.activeBacklogs}
+                          </p>
+                          <p className="mt-1 font-mono text-[11px] text-muted">
+                            Submitted {new Date(item.submittedAt).toLocaleString()}
+                          </p>
+                        </div>
+                        <span className="rounded-full border border-border bg-subtle px-2.5 py-1 text-xs font-semibold uppercase text-primary">
+                          {item.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                      {item.status === 'pending' && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <input
+                            value={academicRejectReasons[item.id] ?? ''}
+                            onChange={(event) =>
+                              setAcademicRejectReasons((current) => ({
+                                ...current,
+                                [item.id]: event.target.value,
+                              }))
+                            }
+                            placeholder="Rejection / correction reason"
+                            className="min-w-[240px] flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void onAcademicReview(item, 'approved')}
+                            className="rounded-lg bg-status-approved px-3 py-1.5 text-xs font-medium text-card"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onAcademicReview(item, 'rejected')}
+                            className="rounded-lg bg-status-rejected px-3 py-1.5 text-xs font-medium text-card"
+                          >
+                            Reject / Request Correction
+                          </button>
+                        </div>
+                      )}
+                      {item.rejectionReason && (
+                        <p className="mt-2 text-xs text-status-rejected">
+                          Correction reason: {item.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-border bg-card p-6">
               <h2 className="text-lg font-semibold text-ink">My Proctees</h2>
               {dashboard.proctees.length === 0 ? (
                 <p className="mt-3 text-sm text-muted">
@@ -408,7 +494,7 @@ export default function FacultyPortalPage() {
               )}
             </section>
 
-            <div className="grid gap-6 lg:grid-cols-2">
+            <div className="grid gap-6 lg:grid-cols-1">
               <section className="rounded-xl border border-border bg-card p-6">
                 <h2 className="text-lg font-semibold text-ink">Notify Proctee Group</h2>
                 <form
@@ -435,58 +521,6 @@ export default function FacultyPortalPage() {
                 </form>
               </section>
 
-              <section className="rounded-xl border border-border bg-card p-6">
-                <h2 className="text-lg font-semibold text-ink">Post Announcement / Event</h2>
-                <form
-                  onSubmit={annForm.handleSubmit(onPostAnnouncement)}
-                  className="mt-4 space-y-3"
-                >
-                  <input
-                    placeholder="Announcement title"
-                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink"
-                    {...annForm.register('title', { required: true })}
-                  />
-                  <textarea
-                    rows={2}
-                    placeholder="Details..."
-                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink"
-                    {...annForm.register('body', { required: true })}
-                  />
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <select
-                      className="rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                      {...annForm.register('type')}
-                    >
-                      <option value="update">Update</option>
-                      <option value="event">Event</option>
-                    </select>
-                    <input
-                      type="date"
-                      className="rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                      {...annForm.register('eventDate')}
-                    />
-                    <select
-                      className="rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                      {...annForm.register('targetType')}
-                    >
-                      <option value="proctee_group">My Proctees</option>
-                      <option value="semester">Semester</option>
-                      <option value="everyone">Everyone</option>
-                    </select>
-                  </div>
-                  <input
-                    placeholder="Semester number (1-8, if targeting semester)"
-                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-xs text-ink"
-                    {...annForm.register('targetValue')}
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-primary px-4 py-2 text-xs font-medium text-card hover:bg-primary-hover"
-                  >
-                    Publish Post
-                  </button>
-                </form>
-              </section>
             </div>
           </>
         )}

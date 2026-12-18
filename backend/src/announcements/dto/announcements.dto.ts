@@ -1,4 +1,13 @@
-import { IsDateString, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsArray,
+  IsDateString,
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class CreateAnnouncementDto {
   @IsString()
@@ -18,12 +27,30 @@ export class CreateAnnouncementDto {
   @IsDateString()
   eventDate?: string | null;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  category?: string;
+
+  @IsOptional()
+  @IsDateString()
+  deadlineDate?: string;
+
   @IsIn(['everyone', 'semester', 'proctee_group'])
   targetType!: 'everyone' | 'semester' | 'proctee_group';
 
   @IsOptional()
   @IsString()
   targetValue?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  targetBatches?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  targetBranchIds?: string[];
 }
 
 export class UpdateAnnouncementDto {
@@ -46,4 +73,13 @@ export class UpdateAnnouncementDto {
   @IsOptional()
   @IsDateString()
   eventDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  category?: string;
+
+  @IsOptional()
+  @IsDateString()
+  deadlineDate?: string;
 }
