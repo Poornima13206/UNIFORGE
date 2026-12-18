@@ -26,6 +26,15 @@ export class ContestsController {
     return this.contestsService.createContest(admin.userId, dto);
   }
 
+  @Post(':id/publish')
+  @Roles('admin')
+  publishContest(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() admin: AuthUser,
+  ) {
+    return this.contestsService.publishContest(admin.userId, id);
+  }
+
   @Get()
   listContests(@CurrentUser() user: AuthUser) {
     return this.contestsService.listContests(user.role === 'student' ? user.userId : undefined);

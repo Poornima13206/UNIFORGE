@@ -26,19 +26,38 @@ interface CohortMetric {
   approvedCertificates: number;
 }
 
+interface CohortActivity {
+  studentId: string;
+  studentName: string;
+  usn: string;
+  branch: string;
+  batch: number;
+  activity: string;
+  activityDate: string;
+  pointsEarned: number;
+}
+
 export default function FacultyAnalyticsPage() {
   const [period, setPeriod] = useState<'30d' | 'all'>('30d');
   const [academicYear, setAcademicYear] = useState('2026-27');
   const [cohorts, setCohorts] = useState<CohortMetric[]>([]);
+  const [cohortActivities, setCohortActivities] = useState<CohortActivity[]>([]);
+  const [activityLoading, setActivityLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const res = await apiFetch<{ cohorts: CohortMetric[] }>(`/analytics/faculty?period=${period}`);
+      const [res, activityRes] = await Promise.all([
+        apiFetch<{ cohorts: CohortMetric[] }>(`/analytics/faculty?period=${period}`),
+        apiFetch<CohortActivity[]>('/analytics/faculty/cohort-activity'),
+      ]);
       setCohorts(res.cohorts);
+      setCohortActivities(activityRes);
+      setActivityLoading(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load analytics');
+      setActivityLoading(false);
     }
   }, [period]);
 
@@ -150,6 +169,46 @@ export default function FacultyAnalyticsPage() {
               ))}
             </tbody>
           </table>
+        </section>
+
+        <section className="rounded-xl border border-border bg-card p-6">
+          <h2 className="text-lg font-semibold text-ink">Assigned Cohort Student Activity</h2>
+          {activityLoading ? (
+            <p className="mt-3 text-sm text-muted">Loading student activities...</p>
+          ) : cohortActivities.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">No authorized student activity found.</p>
+          ) : (
+            <div className="mt-4 max-h-[420px] overflow-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border text-xs text-muted">
+                    <th className="py-2 pr-4">Student</th>
+                    <th className="py-2 pr-4">USN</th>
+                    <th className="py-2 pr-4">Branch / Batch</th>
+                    <th className="py-2 pr-4">Activity</th>
+                    <th className="py-2 pr-4">Date</th>
+                    <th className="py-2 text-right">Points</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {cohortActivities.map((activity, index) => (
+                    <tr key={`${activity.studentId}-${activity.activity}-${activity.activityDate}-${index}`}>
+                      <td className="py-2 pr-4 font-medium text-ink">{activity.studentName}</td>
+                      <td className="py-2 pr-4 font-mono text-xs text-muted">{activity.usn}</td>
+                      <td className="py-2 pr-4 text-xs">{activity.branch} · Batch {activity.batch}</td>
+                      <td className="py-2 pr-4 text-xs">{activity.activity}</td>
+                      <td className="py-2 pr-4 font-mono text-xs text-muted">
+                        {new Date(activity.activityDate).toLocaleString()}
+                      </td>
+                      <td className="py-2 text-right font-mono text-xs text-primary">
+                        {activity.pointsEarned}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       </div>
     </ProtectedRoute>

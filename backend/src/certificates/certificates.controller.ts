@@ -7,7 +7,6 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
-  Patch,
   Post,
   Query,
   Res,
@@ -24,9 +23,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { PLATFORM_CONFIG } from '../config/platform.config';
 import { CertificatesService } from './certificates.service';
 import {
-  CertificateAccessRequestDto,
   CreateCertificateDto,
-  DecideCertificateAccessDto,
   ReviewCertificateDto,
 } from './dto/certificates.dto';
 
@@ -92,50 +89,6 @@ export class CertificatesController {
     res.send(file.buffer);
   }
 
-  @Post(':id/access-request')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('faculty')
-  requestAccess(
-    @Param('id', ParseUUIDPipe) id: string,
-    @CurrentUser() user: AuthUser,
-    @Body() dto: CertificateAccessRequestDto,
-  ) {
-    return this.certificatesService.requestCertificateAccess(
-      user,
-      id,
-      dto.reason ?? '',
-    );
-  }
-
-  @Get('access-search')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('faculty')
-  searchForAccess(@Query('search') search: string, @CurrentUser() user: AuthUser) {
-    return this.certificatesService.searchCertificatesForAccess(user, search || '');
-  }
-
-  @Get('access-requests')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('faculty', 'admin')
-  listAccessRequests(@CurrentUser() user: AuthUser) {
-    return this.certificatesService.listCertificateAccessRequests(user);
-  }
-
-  @Patch('access-requests/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('faculty', 'admin')
-  decideAccess(
-    @Param('id', ParseUUIDPipe) id: string,
-    @CurrentUser() user: AuthUser,
-    @Body() dto: DecideCertificateAccessDto,
-  ) {
-    return this.certificatesService.decideCertificateAccess(
-      user,
-      id,
-      dto.decision,
-      dto.comment ?? '',
-    );
-  }
 
   @Get('reviewers')
   @UseGuards(JwtAuthGuard, RolesGuard)

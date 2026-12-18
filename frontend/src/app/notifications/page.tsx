@@ -165,11 +165,13 @@ export default function NotificationsPage() {
   const categoryGroups = useMemo(
     () =>
       user?.role === 'faculty'
-        ? CATEGORY_GROUPS.filter(
-            (group) =>
-              !['rewards', 'roadmap'].includes(group.id),
-          )
-        : CATEGORY_GROUPS,
+        ? CATEGORY_GROUPS.filter((group) => !['rewards', 'roadmap'].includes(group.id))
+        : user?.role === 'admin'
+          ? CATEGORY_GROUPS.filter(
+              (group) =>
+                !['rewards', 'roadmap', 'accounts', 'certificates'].includes(group.id),
+            )
+          : CATEGORY_GROUPS,
     [user?.role],
   );
   const activeGroup =

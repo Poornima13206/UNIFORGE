@@ -10,9 +10,12 @@ import {
   IsUrl,
   MinLength,
   ValidateNested,
+  IsInt,
+  IsUUID,
 } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { DatabaseService } from '../database/database.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 export class ContestProblemDto {
   @IsString()
@@ -50,6 +53,47 @@ export class CreateContestDto {
   @ValidateNested({ each: true })
   @Type(() => ContestProblemDto)
   problems!: ContestProblemDto[];
+
+  @IsOptional()
+  @IsString()
+  contestType?: string;
+
+  @IsOptional()
+  @IsString()
+  instructions?: string;
+
+  @IsOptional()
+  @IsUrl()
+  contestUrl?: string;
+
+  @IsOptional()
+  @IsDateString()
+  contestDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  registrationDeadline?: string;
+
+  @IsOptional()
+  @IsInt()
+  durationMinutes?: number;
+
+  @IsOptional()
+  @IsArray()
+  targetBatches?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  targetBranchIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  targetSemesters?: number[];
+
+  @IsOptional()
+  @IsIn(['draft', 'published'])
+  status?: 'draft' | 'published';
 }
 
 export function scoreContestSubmissions(params: {
@@ -89,6 +133,7 @@ export class ContestsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly auditService: AuditService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async createContest(adminId: string, dto: CreateContestDto) {
@@ -102,10 +147,26 @@ export class ContestsService {
       ...p,
       slug: p.slug.trim().toLowerCase(),
     }));
+    const durationMinutes =
+      dto.durationMinutes ??
+      Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 60000));
+    if (dto.registrationDeadline) {
+      const registrationDeadline = new Date(dto.registrationDeadline);
+      if (registrationDeadline > start) {
+        throw new UnprocessableEntityException(
+          'Registration deadline must be before contest start',
+        );
+      }
+    }
 
     const res = await this.db.query<{ id: string }>(
-      `INSERT INTO contests (title, description, starts_at, ends_at, problems, created_by)
-       VALUES ($1, $2, $3::timestamptz, $4::timestamptz, $5, $6)
+      `INSERT INTO contests (
+        title, description, starts_at, ends_at, problems, created_by,
+        contest_type, instructions, contest_url, contest_date,
+        registration_deadline, duration_minutes, target_batches,
+        target_branch_ids, target_semesters, status
+      )
+       VALUES ($1,$2,$3::timestamptz,$4::timestamptz,$5,$6,$7,$8,$9,$10::date,$11::timestamptz,$12,$13::jsonb,$14::uuid[],$15::jsonb,$16)
        RETURNING id`,
       [
         dto.title.trim(),
@@ -114,6 +175,16 @@ export class ContestsService {
         end.toISOString(),
         JSON.stringify(normalizedProblems),
         adminId,
+        dto.contestType?.trim() || 'weekly',
+        dto.instructions?.trim() || '',
+        dto.contestUrl?.trim() || '',
+        dto.contestDate ? dto.contestDate.slice(0, 10) : start.toISOString().slice(0, 10),
+        dto.registrationDeadline?.toString() ?? null,
+        durationMinutes,
+        JSON.stringify(dto.targetBatches ?? []),
+        dto.targetBranchIds ?? [],
+        JSON.stringify(dto.targetSemesters ?? []),
+        dto.status ?? 'draft',
       ],
     );
 
@@ -126,6 +197,75 @@ export class ContestsService {
     });
 
     return { id: res.rows[0].id };
+  }
+
+  async publishContest(adminId: string, contestId: string) {
+    const res = await this.db.query<{
+      id: string;
+      title: string;
+      description: string;
+      starts_at: string;
+      ends_at: string;
+      duration_minutes: number | null;
+      contest_url: string;
+      target_batches: number[];
+      target_branch_ids: string[];
+      target_semesters: number[];
+      status: string;
+    }>(`SELECT * FROM contests WHERE id=$1`, [contestId]);
+    const contest = res.rows[0];
+    if (!contest) throw new NotFoundException('Contest not found');
+    if (contest.status === 'published') {
+      return { message: 'Contest is already published', id: contestId };
+    }
+    await this.db.query(
+      `UPDATE contests SET status='published', updated_at=NOW() WHERE id=$1`,
+      [contestId],
+    );
+
+    const studentRes = await this.db.query<{ user_id: string }>(
+      `SELECT s.user_id
+       FROM students s
+       JOIN users u ON u.id=s.user_id
+       WHERE u.status='active'
+         AND (
+           COALESCE($1::jsonb,'[]'::jsonb)='[]'::jsonb
+           OR $1::jsonb @> to_jsonb(s.batch)
+         )
+         AND (
+           COALESCE($2::uuid[],'{}'::uuid[])='{}'::uuid[]
+           OR s.department_id=ANY($2::uuid[])
+         )
+         AND (
+           COALESCE($3::jsonb,'[]'::jsonb)='[]'::jsonb
+           OR $3::jsonb @> to_jsonb(s.current_semester)
+         )`,
+      [
+        JSON.stringify(contest.target_batches ?? []),
+        contest.target_branch_ids ?? [],
+        JSON.stringify(contest.target_semesters ?? []),
+      ],
+    );
+    const facultyRes = await this.db.query<{ id: string }>(
+      `SELECT id FROM users WHERE role='faculty' AND status='active'`,
+    );
+    const recipientIds = [
+      ...studentRes.rows.map((r) => r.user_id),
+      ...facultyRes.rows.map((r) => r.id),
+    ];
+    await this.notifications.createMany(recipientIds, {
+      type: 'contest_upcoming',
+      title: `Contest published: ${contest.title}`,
+      body: `${contest.description || contest.title}. Starts ${new Date(contest.starts_at).toLocaleString()}, duration ${contest.duration_minutes ?? 0} minutes.${contest.contest_url ? ` ${contest.contest_url}` : ''}`,
+      referenceId: contestId,
+    });
+    await this.auditService.log({
+      actorId: adminId,
+      action: 'publish_contest',
+      entity: 'contests',
+      entityId: contestId,
+    });
+    return { message: 'Contest published', id: contestId };
   }
 
   async listContests(studentId?: string) {

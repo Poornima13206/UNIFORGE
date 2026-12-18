@@ -47,13 +47,19 @@ export class AnalyticsService {
       avg_points: string;
       avg_streak: string;
       approved_certificates: string;
+      avg_xp: string;
     }>(
       `SELECT d.code AS branch, s.year, s.section, s.batch,
               COUNT(DISTINCT s.user_id) AS total_students,
               COUNT(DISTINCT s.user_id) FILTER (
                 WHERE st.last_active_date >= (CURRENT_DATE - ($1::int * INTERVAL '1 day'))
               ) AS active_students,
-              COALESCE(AVG(COALESCE(ls.easy_count, 0) * $2 + COALESCE(ls.medium_count, 0) * $3 + COALESCE(ls.hard_count, 0) * $4), 0) AS avg_points,
+              COALESCE(AVG(
+                COALESCE(ls.easy_count, 0) * $2
+                + COALESCE(ls.medium_count, 0) * $3
+                + COALESCE(ls.hard_count, 0) * $4
+                + COALESCE(sx.total_xp, 0)
+              ), 0) AS avg_points,
               COALESCE(AVG(COALESCE(st.current_streak, 0)), 0) AS avg_streak,
               COUNT(c.id) FILTER (WHERE c.status = 'approved' AND c.submission_type = 'certificate') AS approved_certificates
        FROM students s
@@ -68,6 +74,7 @@ export class AnalyticsService {
          LIMIT 1
        ) ls ON TRUE
        LEFT JOIN certificates c ON c.student_id = s.user_id
+       LEFT JOIN student_xp sx ON sx.student_id = s.user_id
        WHERE u.status = 'active' ${scopeFilter}
        GROUP BY d.code, s.year, s.section, s.batch
        ORDER BY avg_points ASC, branch ASC, s.year DESC, s.section ASC`,
@@ -93,6 +100,93 @@ export class AnalyticsService {
         };
       }),
     };
+  }
+
+  async getFacultyCohortActivity(actor: AuthUser) {
+    let scopeClause = '';
+    const params: unknown[] = [];
+    if (actor.role === 'faculty') {
+      if (actor.hodFlag) {
+        const deptRes = await this.db.query<{ department_id: string }>(
+          `SELECT department_id FROM faculty WHERE user_id=$1`,
+          [actor.userId],
+        );
+        if (deptRes.rows[0]) {
+          params.push(deptRes.rows[0].department_id);
+          scopeClause = `AND s.department_id=$${params.length}`;
+        }
+      } else {
+        params.push(actor.userId);
+        scopeClause = `AND s.proctor_id=$${params.length}`;
+      }
+    }
+
+    const res = await this.db.query<{
+      student_id: string;
+      student_name: string;
+      usn: string;
+      branch: string;
+      batch: number;
+      activity: string;
+      activity_date: string;
+      points: number;
+    }>(
+      `WITH scoped_students AS (
+        SELECT s.user_id,s.full_name,s.usn,d.code AS branch,s.batch
+        FROM students s
+        JOIN users u ON u.id=s.user_id
+        JOIN departments d ON d.id=s.department_id
+        WHERE u.status='active' ${scopeClause}
+      ),
+      activities AS (
+        SELECT s.user_id AS student_id,s.full_name AS student_name,s.usn,s.branch,s.batch,
+               'Uploaded certificate: ' || c.title AS activity,
+               c.uploaded_at AS activity_date,
+               COALESCE((SELECT SUM(amount) FROM coin_ledger cl
+                         WHERE cl.student_id=s.user_id
+                           AND cl.reason LIKE '%' || c.title || '%'),0)::int AS points
+        FROM scoped_students s
+        JOIN certificates c ON c.student_id=s.user_id
+        UNION ALL
+        SELECT s.user_id,s.full_name,s.usn,s.branch,s.batch,
+               'Completed quiz: ' || q.subject,
+               q.submitted_at,
+               COALESCE(q.points_awarded,0)::int
+        FROM scoped_students s
+        JOIN quiz_attempts q ON q.student_id=s.user_id
+        WHERE q.submitted_at IS NOT NULL
+        UNION ALL
+        SELECT s.user_id,s.full_name,s.usn,s.branch,s.batch,
+               'Completed roadmap: ' || r.problem_title,
+               p.completed_at,
+               CASE r.difficulty
+                 WHEN 'easy' THEN 10
+                 WHEN 'medium' THEN 20
+                 WHEN 'hard' THEN 30
+                 ELSE 10
+               END::int
+        FROM scoped_students s
+        JOIN student_roadmap_progress p ON p.student_id=s.user_id
+        JOIN roadmap_items r ON r.id=p.roadmap_item_id
+      )
+      SELECT student_id,student_name,usn,branch,batch,activity,
+             activity_date,
+             points
+      FROM activities
+      ORDER BY activity_date DESC
+      LIMIT 250`,
+      params,
+    );
+    return res.rows.map((r) => ({
+      studentId: r.student_id,
+      studentName: r.student_name,
+      usn: r.usn,
+      branch: r.branch,
+      batch: r.batch,
+      activity: r.activity,
+      activityDate: r.activity_date,
+      pointsEarned: Number(r.points),
+    }));
   }
 
   async getAdminOverview() {
@@ -296,6 +390,12 @@ export class AnalyticsController {
   @Roles('faculty', 'admin')
   facultyAnalytics(@CurrentUser() actor: AuthUser, @Query('period') period: '30d' | 'all' = '30d') {
     return this.analyticsService.getFacultyAnalytics(actor, period);
+  }
+
+  @Get('faculty/cohort-activity')
+  @Roles('faculty', 'admin')
+  facultyCohortActivity(@CurrentUser() actor: AuthUser) {
+    return this.analyticsService.getFacultyCohortActivity(actor);
   }
 
   @Get('admin-overview')

@@ -21,9 +21,7 @@ export type NotificationType =
   | 'placement_status_changed'
   | 'quiz_published'
   | 'quiz_submitted'
-  | 'quiz_results_published'
-  | 'certificate_access_requested'
-  | 'certificate_access_decision';
+  | 'quiz_results_published';
 
 export interface NotificationRow {
   id: string;
